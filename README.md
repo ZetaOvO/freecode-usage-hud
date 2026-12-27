@@ -7,19 +7,20 @@
 | 页签 | 内容 |
 | --- | --- |
 | 当前会话 | 当前对话的 Token 构成、缓存命中率、成本、工具调用次数与成功率；可在下拉框切换其他会话 |
-| 本日 | 今天 00:00 至现在的 Token、成本、会话/子代理/提示词/步骤、工具调用与模型用量 |
-| 本月 | 本月累计；额外显示每日活跃度柱状图与订阅额度消耗（每月/每周/5 小时滚动窗口 + 预算） |
+| 本日 | 今天 00:00 至现在的 Token、成本、会话/子代理/提示词/步骤，以及额度消耗（账号每日额度、模型促销额度、Ergo 额度）和模型用量 |
+| 本月 | 本月累计；额外显示每日活跃度柱状图与额度消耗 |
 | 全部时间 | 全部历史累计 |
 
 - 界面语言跟随客户端语言（中文优先，回退英文），明暗主题跟随本地窗口背景自动切换。
-- 每 30 秒自动刷新；收起为胶囊时约 2 分钟刷新一次。
+- 每 30 秒自动刷新；收起为胶囊时约 2 分钟刷新一次。首屏统计读取失败（例如客户端刚启动、引擎尚未就绪）时，会按 2s → 5s → 10s → 20s 自动重试，成功后清零。
 - 点击标题栏的 `↻` 可手动刷新，`—` 收起为胶囊；焦点在悬浮窗内时按 `Esc` 也可收起。
+- 模型名称显示为可读名称（如 `free` → `DeepSeek 4.1 Flash 12-14`，`muse-ember` → `Muse Ember 1.1`，`gpt-astra` → `GPT-6.3 Astra`，`ergo` → `Ergo`，`gemini-neon` → `Gemini Helium`），优先使用账号接口返回的 `funded.models[].label`；技术 id（如 `freecode/free`）作为副标题显示，`variant: "default"` 不追加到名称后。
 
 ## 为什么是注入式适配
 
 FreeCode 目前的插件体系只支持 Agent Plugins（skills + MCP servers），**没有 OpenCode Desktop V2 的 Rune GUI 插件接口**，不能直接安装 `plugin.toml` + 进程内 Rune 组件。因此本项目沿用汉化包 `freecode-zh-cn` 的思路，对已安装的客户端做可还原的注入：
 
-1. `patch-usage-hud.cjs` 在 `resources\app\desktop\main.cjs` 中注册只读 IPC `local:usage-hud`，在 `preload.cjs` 中暴露 `window.localFreecode.usageHud({ path })`。
+1. `patch-usage-hud.cjs` 在 `resources\app\desktop\main.cjs` 中注册只读 IPC `local:usage-hud` 与 `local:usage-hud-account`，在 `preload.cjs` 中暴露 `window.localFreecode.usageHud({ path })` 与 `window.localFreecode.usageHudAccount()`。后者在已登录账号的上下文中调用客户端自己的 `runtime.accountUsage()` 与 `runtime.fundedPickerModels()`，返回 FreeCode 账号用量（每日已用比例、重置时间、累计消息/Token）与可用模型目录（促销额度、Ergo 额度）；未登录时返回错误码而不是抛出。
 2. `apply-hud.ps1` 把 `hud\fcuh-core.js`、`hud\fcuh-ui.js` 复制到 `dist\hud\`，并在 `dist\local.html` 的 `</body>` 前注入两个 `<script>` 标签（满足页面 CSP 的 `script-src 'self'`）。
 3. 悬浮窗通过 IPC 让主进程用已有的 `runtime.api('GET', path)` 读取本机引擎，不直接访问网络或引擎端口。
 
@@ -66,15 +67,25 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 ## 数据、隐私与诊断日志
 
 - **只读本机引擎**：HUD 只发送 `GET` 请求，不修改会话、提示词、模型或任何配置。
-- **不访问外部服务**：`fcuh-core.js` / `fcuh-ui.js` 不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 取得。
-- **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；失败时可能附带最多 240 字符的引擎错误响应片段，不记录会话正文。可随时删除该文件，不影响使用。
+- **不访问外部服务**：`fcuh-core.js` / `fcuh-ui.js` 不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
+- **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径（会话 id 只记录 `[ses|local|msg|other]` 类型）、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；还会记录统计接口的 `tokens`/`models[0]`/`range` 摘要、消息首页的顶层键与 `info`/`data` 子键名、账号桥接返回的形状。失败时可能附带最多 240 字符的引擎错误响应片段。不记录会话标题、正文或消息内容。可随时删除该文件，不影响使用。
+
+## 数据口径
+
+- **Token 总量**：本日 / 本月 / 全部取自引擎 `/api/experimental/session/stats`；当前会话取自 `/api/session/{id}/message` 的消息分页（`limit=200`，之后只带 `cursor`，不再重复 `order`）。两边都只统计 `user` 与 `assistant` 两类消息，并以同一次统计快照的时间 `now` 为截止时间（`time_created < now`），所以「当前会话 ≤ 本日 ≤ 本月 ≤ 全部」。工具调用次数与成功率也从 assistant 消息的 tool part 统计（`completed` 成功、`error` 失败、其余计为未完成）。
+- **缓存读写、推理 Token**：直接取消息/统计里的 `tokens.reasoning` 与 `tokens.cache.read`/`tokens.cache.write`，没有记录时如实显示 0。
+- **额度消耗**分两类来源：
+  - FreeCode 账号额度（「FreeCode 账号」分组）：来自 `usageHudAccount()`。每日额度显示 `today.usedRatio` 的已用/剩余比例与 `resetsAt`；`promotion` / `astraPromotion` 各显示一条已用比例（`available === false` 时标注「当前不可用」）；`ergoVoucher` 按状态显示可领取提示或当前券的已用比例与到期时间；没有每日记录时显示「今日暂无每日额度消耗记录」。
+  - OpenCode Go / Console 额度（「OpenCode Go / Console」分组）：仅当引擎 `/api/experimental/usage/limits` 返回非空数据时显示（每月/每周/5 小时滚动窗口与预算）；未登录 OpenCode Console 时接口返回 `null`，此时只显示一句说明，与 FreeCode 额度无关。
 
 ## 已知限制
 
 - 本项目是**非官方注入式适配**，不是 FreeCode 官方插件；FreeCode 自动更新可能覆盖 `resources\app` 下的文件，更新后需要重新运行 `apply-hud.ps1`。
 - FreeCode 没有向渲染层暴露可靠的「当前打开的会话」状态，因此「当前会话」按以下顺序推断：`runningChats()` 中正在运行的会话 → `/api/session/active` → 最近活跃的会话。推断不符合预期时，用页签下方的下拉框手动切换；手动选择会在自动刷新后保留。
-- 会话列表合并自 `recent()` 的项目/聊天摘要与引擎 `/api/session` 列表；由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。
-- 订阅额度卡片依赖 `/api/experimental/usage/limits` 的返回；当前账号或套餐没有返回额度信息时，会显示「当前账号未返回订阅额度信息」。
+- 会话列表合并自 `recent()` 的项目/聊天摘要与引擎 `/api/session` 列表；由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。`/api/session/{id}` 目前只用于补充标题/Agent/时间（引擎可能返回空的 `data`），标题缺失时回退到会话列表中的标题。
+- 当前会话最多读取 40 页消息（8000 条），超出或中途某页失败时会在会话页提示「部分消息未能读取，当前显示的是已读取部分」。
+- FreeCode 账号额度依赖客户端已登录账号；未登录时显示「未读取到 FreeCode 额度信息」，其他读取错误会直接显示错误码。账号接口返回的「账号累计」是云端记录的历史总量，与本机引擎统计的全量 Token 口径不同，两者不要求相等。
+- 引擎没有记录推理或缓存 Token 的会话（例如当前 `free` 模型实测 reasoning/cache 均为 0）会如实显示 0，而不是按估算填充。
 - 「本日 / 本月」按 UTC+08:00（`Asia/Shanghai`）划分，与参考插件保持一致，不随系统时区变化。
 - 界面渲染与交互已在静态测试页中用虚构数据验证；实际引擎字段的首次端到端验证需要重启 FreeCode 后查看。若页签提示读取失败，请把 `%TEMP%\freecode-usage-hud.log` 的内容反馈出来以便修正字段映射。
 
@@ -85,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 | `apply-hud.ps1` | 复制 HUD 脚本到 `dist\hud\`，并调用 `patch-usage-hud.cjs` 注入 |
 | `restore-hud.ps1` | 移除受管代码块、`dist\hud\` 与 `.hud-backup\` 备份目录 |
 | `patch-usage-hud.cjs` | 注入 / 还原 `main.cjs`、`preload.cjs`、`local.html`；支持 `--restore` 与幂等重打 |
-| `hud\fcuh-core.js` | 数据归一化、格式化、UTC+08:00 日期计算与中英文文案 |
+| `hud\fcuh-core.js` | 数据归一化、会话消息聚合、模型名映射、额度归一化、格式化、UTC+08:00 日期计算与中英文文案 |
 | `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）与 IPC 调用 |
 
 `patch-usage-hud.cjs` 首次注入前会把原文件备份到 `desktop\.hud-backup\` 和 `dist\.hud-backup\`；还原以 `freecode-usage-hud:start/end` 标记为准，因此不依赖备份文件是否过期。

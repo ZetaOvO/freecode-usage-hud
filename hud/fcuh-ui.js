@@ -28,10 +28,27 @@
         session: null,
         sessionLoadedAt: 0,
         data: null,
+        account: null,
+        accountAt: 0,
+        accountLoading: false,
         loading: false,
         pendingRefresh: false,
+        retryCount: 0,
+        retryTimer: null,
         error: null
     };
+
+    var RETRY_DELAYS = [2000, 5000, 10000, 20000];
+
+    function modelLabels() {
+        var funded = state.account && state.account.funded;
+        return funded && funded.labels ? funded.labels : null;
+    }
+
+    function sessionById(id) {
+        for (var i = 0; i < state.chats.length; i++) if (state.chats[i].id === id) return state.chats[i];
+        return null;
+    }
 
     var host = null, shadow = null, ticks = 0, drag = null;
 
@@ -84,13 +101,34 @@
     }
 
     function unwrapList(res) {
-        if (!res || !res.ok) return null;
+        if (!res || res.ok === false) return null;
         if (Array.isArray(res)) return res;
-        var json = res.json;
+        var json = res && Object.prototype.hasOwnProperty.call(res, "json") ? res.json : res;
         if (!json || typeof json !== "object") return null;
         if (Array.isArray(json)) return json;
         if (Array.isArray(json.data)) return json.data;
+        if (Array.isArray(json.projects)) return json.projects;
         return null;
+    }
+
+    // localFreecode.runningChats() returns the main-process reply array spread into an object
+    // ({ "0": [projectId, chatId], openCode, waiting }); accept that, plain arrays and IPC failures.
+    function extractRunIds(res) {
+        var json = res && Object.prototype.hasOwnProperty.call(res, "json") && res.ok !== undefined ? res.json : res;
+        var ids = [];
+        if (!json) return ids;
+        function add(item) {
+            var id = Array.isArray(item) ? item[1] : (item && (item.chatId || item.chat || item.id)) || (typeof item === "string" ? item : null);
+            if (typeof id === "string" && id && ids.indexOf(id) < 0) ids.push(id);
+        }
+        function addList(list) { if (Array.isArray(list)) list.forEach(add); }
+        if (Array.isArray(json)) { addList(json); return ids; }
+        if (typeof json !== "object") return ids;
+        addList(json.runs);
+        addList(json.waiting);
+        if (Array.isArray(json.data)) addList(json.data);
+        Object.keys(json).filter(function (k) { return /^\d+$/.test(k); }).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (k) { add(json[k]); });
+        return ids;
     }
 
     // ---- loading ------------------------------------------------------------------------
@@ -105,10 +143,7 @@
 
     function buildChats(projectsRes, runningRes, listRes, activeRes) {
         var chats = [], seen = Object.create(null), runSet = Object.create(null);
-        (unwrapList(runningRes) || []).forEach(function (item) {
-            var id = Array.isArray(item) ? item[1] : (item && (item.chatId || item.chat || item.id)) || (typeof item === "string" ? item : null);
-            if (id) runSet[id] = true;
-        });
+        extractRunIds(runningRes).forEach(function (id) { runSet[id] = true; });
         (unwrapList(projectsRes) || []).forEach(function (p) {
             if (!p) return;
             var list = Array.isArray(p.chatSummaries) ? p.chatSummaries : [];
@@ -173,44 +208,90 @@
         });
     }
 
-    function loadSession(id) {
+    // FreeCode allowance + funded models come from the account bridge (same data as the profile menu),
+    // not from /api/experimental/usage/limits (which is OpenCode Console/Go only and null when signed out).
+    function refreshAccount(force) {
+        if (state.accountLoading) return;
+        if (!force && state.account && Date.now() - state.accountAt < 30000) return;
+        var bridge = window.localFreecode;
+        if (!bridge || typeof bridge.usageHudAccount !== "function") {
+            if (!state.account) {
+                state.account = { usage: null, funded: null, errors: { account: "bridge_unavailable" } };
+                state.accountAt = Date.now();
+            }
+            return;
+        }
+        state.accountLoading = true;
+        bridgeCall("usageHudAccount").then(function (raw) {
+            state.accountLoading = false;
+            state.accountAt = Date.now();
+            if (!raw) state.account = { usage: null, funded: null, errors: { account: "unavailable" } };
+            else state.account = C.normalizeAccount(raw) || { usage: null, funded: null, errors: { account: "unreadable" } };
+            if (state.data) render();
+        });
+    }
+
+    function loadSession(id, fallbackTitle) {
         if (!id) return Promise.resolve(null);
         var encoded = encodeURIComponent(id);
-        return request("/api/session/" + encoded).then(function (info) {
-            if (!info || !info.ok || !info.json || !info.json.data) {
-                var status = info ? info.status : 0;
+        // session.get is only a supplementary source of title/agent/time; message aggregation is authoritative.
+        var infoReq = request("/api/session/" + encoded).then(function (res) {
+            var data = res && res.ok && res.json && res.json.data && typeof res.json.data === "object" && !Array.isArray(res.json.data) ? res.json.data : null;
+            return { ok: !!data, hasData: !!data && Object.keys(data).length > 0, data: data || {}, status: res ? res.status : 0 };
+        }, function () { return { ok: false, hasData: false, data: {}, status: 0 }; });
+
+        var all = [], firstError = null, partial = false, cursor = null, prev = null, pageCount = 0;
+        function next() {
+            if (pageCount >= 40) { partial = true; return Promise.resolve(); }
+            // Cursor pages must not repeat order=asc: the cursor already encodes the order (otherwise 400 InvalidCursorError).
+            var path = "/api/session/" + encoded + "/message?limit=200" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "&order=asc");
+            return request(path).then(function (res) {
+                if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
+                    if (pageCount === 0) firstError = res || { ok: false, status: 0, error: "empty response" };
+                    else partial = true;
+                    return;
+                }
+                all = all.concat(res.json.data);
+                var n = res.json.cursor && typeof res.json.cursor.next === "string" ? res.json.cursor.next : null;
+                if (!n || n === prev || res.json.data.length === 0) return;
+                prev = n;
+                cursor = n;
+                pageCount += 1;
+                return next();
+            }, function (error) {
+                if (pageCount === 0) firstError = { ok: false, status: 0, error: String((error && error.message) || error) };
+                else partial = true;
+            });
+        }
+
+        return Promise.all([next(), infoReq]).then(function (out) {
+            var meta = out[1];
+            if (firstError && !meta.hasData) {
+                var status = num(firstError.status);
                 return {
                     id: id,
                     ok: false,
                     status: status,
                     notFound: status === 404,
-                    error: status === 404 ? t("sessionNotFound") : C.httpError(info)
+                    error: status === 404 ? t("sessionNotFound") : C.httpError(firstError)
                 };
             }
-            var tools = C.emptyToolSummary(), toolsOk = true, cursor = null, prev = null, page = 0;
-            function next() {
-                if (page >= 6) return Promise.resolve();
-                var path = "/api/session/" + encoded + "/message?limit=200&order=asc" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
-                return request(path).then(function (res) {
-                    if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
-                        toolsOk = false;
-                        return;
-                    }
-                    C.summarizeMessages(res.json.data, tools);
-                    var n = res.json.cursor && typeof res.json.cursor.next === "string" ? res.json.cursor.next : null;
-                    if (!n || n === prev || res.json.data.length === 0) return;
-                    prev = n;
-                    cursor = n;
-                    page += 1;
-                    return next();
-                });
+            var chat = sessionById(id);
+            var info = {};
+            if (meta.hasData) Object.keys(meta.data).forEach(function (k) { info[k] = meta.data[k]; });
+            var agg = C.aggregateSession(all, { cutoff: state.data ? state.data.now : 0 });
+            if (!info.title) info.title = fallbackTitle || (chat && chat.title) || "";
+            if (!info.agent && agg.agent) info.agent = agg.agent;
+            if (!info.model && agg.model) info.model = agg.model;
+            if (agg.messages > 0) {
+                info.tokens = agg.tokens;
+                info.cost = agg.cost;
             }
-            return next().then(function () {
-                return { id: id, ok: true, info: info.json.data, tools: toolsOk ? tools : null };
-            });
+            var infoTime = info.time && typeof info.time === "object" ? info.time : {};
+            info.time = { created: num(infoTime.created) || agg.firstTime, updated: num(infoTime.updated) || agg.lastTime };
+            return { id: id, ok: true, info: info, tools: agg.tools, partial: partial || !!firstError, loadedAt: Date.now() };
         });
     }
-
     function pickSessionId(chats) {
         // Keep the user's explicit picker choice; otherwise prefer a running chat, then the most recent one.
         if (state.sessionId) return state.sessionId;
@@ -220,6 +301,24 @@
         return null;
     }
 
+    function clearRetry() {
+        if (state.retryTimer) {
+            window.clearTimeout(state.retryTimer);
+            state.retryTimer = null;
+        }
+    }
+
+    function scheduleRetry(data) {
+        var need = !data || !data.today || !data.month || !data.all || !!(state.sessionId && state.session && !state.session.ok && !state.session.notFound);
+        if (!need || state.retryTimer || state.retryCount >= RETRY_DELAYS.length) return;
+        var delay = RETRY_DELAYS[state.retryCount];
+        state.retryCount += 1;
+        state.retryTimer = window.setTimeout(function () {
+            state.retryTimer = null;
+            if (document.visibilityState === "visible") refresh(false);
+        }, delay);
+    }
+
     function refresh(force) {
         if (state.loading) {
             if (force) state.pendingRefresh = true;
@@ -227,17 +326,25 @@
         }
         state.loading = true;
         state.error = null;
+        if (force) clearRetry();
         render();
+        refreshAccount(force);
         loadAggregates().then(function (data) {
             state.data = data;
             state.chats = data.chats;
             state.sessionId = pickSessionId(data.chats);
+            if (data.today && data.month && data.all) {
+                state.retryCount = 0;
+                clearRetry();
+            }
             if (!state.sessionId) {
                 state.session = null;
                 return null;
             }
             if (!force && state.session && state.session.id === state.sessionId && state.session.ok && Date.now() - state.sessionLoadedAt < 8000) return null;
-            return loadSession(state.sessionId).then(function (s) {
+            var chat = sessionById(state.sessionId);
+            return loadSession(state.sessionId, chat && chat.title).then(function (s) {
+                if (state.sessionId !== s?.id) return;
                 state.session = s;
                 state.sessionLoadedAt = Date.now();
             });
@@ -246,6 +353,7 @@
         }).then(function () {
             state.loading = false;
             render();
+            scheduleRetry(state.data);
             if (state.pendingRefresh) {
                 state.pendingRefresh = false;
                 refresh(false);
@@ -259,12 +367,14 @@
         state.session = null;
         state.loading = true;
         render();
-        loadSession(id).then(function (s) {
+        var chat = sessionById(id);
+        loadSession(id, chat && chat.title).then(function (s) {
             if (state.sessionId !== id) return;
             state.session = s;
             state.sessionLoadedAt = Date.now();
             state.loading = false;
             render();
+            if (s && !s.ok && !s.notFound) scheduleRetry(state.data);
         });
     }
 
@@ -316,7 +426,7 @@
         return '<section class="hero">' +
             '<div class="hero-top">' +
                 '<div class="hero-titles"><div class="hero-title" title="' + esc(o.title) + '">' + esc(o.title) + '</div>' +
-                (o.meta ? '<div class="hero-meta" title="' + esc(o.meta) + '">' + esc(o.meta) + '</div>' : "") + '</div>' +
+                (o.meta ? '<div class="hero-meta" title="' + esc(o.metaTitle || o.meta) + '">' + esc(o.meta) + '</div>' : "") + '</div>' +
                 (o.badge || "") +
             '</div>' +
             '<div class="hero-row">' +
@@ -383,15 +493,17 @@
         if (!models || !models.length) {
             return '<section class="block">' + sectionTitle(t("modelsTitle"), "") + '<div class="muted-line">' + esc(t("modelsEmpty")) + '</div></section>';
         }
+        var labels = modelLabels();
         var top = models.slice(0, 6);
         var max = top[0].total || 1;
         var totalAll = 0;
         models.forEach(function (m) { totalAll += m.total; });
         var rows = top.map(function (m) {
-            var label = m.model.id + (m.model.variant ? " · " + m.model.variant : "");
-            var sub = (m.model.providerID ? m.model.providerID + " · " : "") + t("steps") + " " + C.fmtInt(m.steps);
+            var label = C.modelLabel(m.model, labels);
+            var ref = C.modelRef(m.model);
+            var sub = (ref ? ref + " · " : "") + t("steps") + " " + C.fmtInt(m.steps);
             return '<div class="row">' +
-                '<div class="row-main"><div class="row-name" title="' + esc(label) + '">' + esc(label) + ' <span class="row-sub">' + esc(sub) + '</span></div>' +
+                '<div class="row-main"><div class="row-name" title="' + esc(label + (ref ? " (" + ref + ")" : "")) + '">' + esc(label) + ' <span class="row-sub">' + esc(sub) + '</span></div>' +
                 '<div class="bar"><i style="width:' + Math.max(3, Math.round((m.total / max) * 100)) + '%"></i></div></div>' +
                 '<div class="row-val">' + esc(C.fmtTokens(m.total)) + ' <span class="row-sub">' + esc(C.fmtCost(m.cost)) + '</span></div>' +
             '</div>';
@@ -414,6 +526,7 @@
         return '<section class="block">' + head + '<div class="activity">' + bars + '</div>' + axis + '</section>';
     }
 
+    // Legacy meter shape from /api/experimental/usage/limits: { percent (0..100 used), limited, resetsAt }.
     function meterHtml(label, meter, tone, now) {
         var pct = Math.max(0, Math.min(100, num(meter.percent)));
         var danger = meter.limited || pct >= 100;
@@ -426,51 +539,147 @@
         '</div>';
     }
 
-    function quotaSection(data) {
-        var limits = data.limits;
-        var err = data.errors && data.errors.limits;
-        var head = sectionTitle(t("quotaTitle"), limits && limits.workspace && limits.workspace.name ? limits.workspace.name : "");
-        var inner = "";
-        if (!limits) {
-            inner = err && err.indexOf("404") < 0
-                ? '<div class="muted-line warn">' + esc(t("quotaError", { error: err })) + '</div>'
-                : '<div class="muted-line">' + esc(t("quotaNone")) + '</div>';
-            return '<section class="block">' + head + inner + '</section>';
-        }
-        if (limits.go) {
-            var m = limits.go.monthly;
-            var pct = Math.max(0, Math.min(100, num(m.percent)));
-            var danger = m.limited || pct >= 100;
-            inner += '<div class="quota-big">' +
-                '<div class="quota-big-top"><span>' + esc(t("quotaMonthly")) + '</span>' + (m.limited ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + '</div>' +
-                '<div class="quota-big-num' + (danger ? " danger" : "") + '">' + esc(C.fmtPercent(pct / 100, 1)) + '<span>' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 100 - pct) / 100, 1) })) + '</span></div>' +
-                '<div class="meter-bar big"><i class="' + (danger ? "c-cwrite" : "c-input") + '" style="width:' + pct.toFixed(1) + '%"></i></div>' +
-                (m.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(m.resetsAt, data.now) })) + '</div>' : "") +
-            '</div>';
-            inner += meterHtml(t("quotaWeekly"), limits.go.weekly, "c-output", data.now);
-            inner += meterHtml(t("quotaRolling"), limits.go.rolling, "c-reasoning", data.now);
-        }
-        (limits.budgets || []).slice(0, 4).forEach(function (b) {
-            var pct = b.limit > 0 ? Math.max(0, Math.min(100, (b.spent / b.limit) * 100)) : 0;
-            var danger = pct >= 100;
-            inner += '<div class="meter">' +
-                '<div class="meter-top"><span class="meter-label">' + esc(b.shared ? t("quotaBudgetShared") : t("quotaBudget")) + '</span>' +
-                '<span class="meter-pct' + (danger ? " danger" : "") + '">' + esc(C.fmtCost(b.spent) + " / " + C.fmtCost(b.limit)) + '</span></div>' +
-                '<div class="meter-bar"><i class="' + (danger ? "c-cwrite" : "c-cread") + '" style="width:' + pct.toFixed(1) + '%"></i></div>' +
-                (b.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(b.resetsAt, data.now) })) + '</div>' : "") +
-            '</div>';
-        });
-        if (!limits.go && !(limits.budgets || []).length) inner += '<div class="muted-line">' + esc(t("quotaNone")) + '</div>';
-        return '<section class="block">' + head + '<div class="quota">' + inner + '</div></section>';
+    // A meter driven by usedRatio (0..1, the share already consumed). badges: [{ text, tone }].
+    function quotaMeterHtml(o) {
+        var ratio = o.usedRatio === undefined ? null : o.usedRatio;
+        var pct = ratio === null ? null : Math.max(0, Math.min(100, ratio * 100));
+        var danger = pct !== null && pct >= 100;
+        var tone = danger ? "c-cwrite" : (o.tone || "c-input");
+        var badges = (o.badges || []).map(function (b) {
+            return '<span class="badge ' + (b.tone || "") + '">' + esc(b.text) + '</span>';
+        }).join("");
+        return '<div class="meter">' +
+            '<div class="meter-top"><span class="meter-label"><i class="dot ' + tone + '"></i>' + esc(o.label) + '</span>' + badges +
+            (pct === null ? "" : '<span class="meter-pct' + (danger ? " danger" : "") + '">' + esc(C.fmtPercent(pct / 100, 1)) + '</span>') + '</div>' +
+            (pct === null ? "" : '<div class="meter-bar"><i class="' + tone + '" style="width:' + pct.toFixed(1) + '%"></i></div>') +
+            (o.foot ? '<div class="meter-foot">' + esc(o.foot) + '</div>' : "") +
+        '</div>';
     }
 
+    // FreeCode account allowance (daily / promo / Ergo) comes from the account bridge;
+    // /api/experimental/usage/limits only carries OpenCode Go / Console limits and is null when signed out.
+    function quotaSection(data) {
+        var acc = state.account;
+        var now = data.now;
+        var accountInner = "";
+
+        if (!acc) {
+            accountInner = '<div class="muted-line">' + esc(t("loading")) + '</div>';
+        } else {
+            var usage = acc.usage;
+            var funded = acc.funded;
+            var errors = acc.errors || {};
+            if (usage) {
+                var ratio = usage.todayUsedRatio;
+                if (ratio !== null) {
+                    var pct = Math.max(0, Math.min(100, ratio * 100));
+                    var danger = pct >= 100;
+                    accountInner += '<div class="quota-big">' +
+                        '<div class="quota-big-top"><span>' + esc(t("quotaDaily")) + '</span>' + (danger ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + '</div>' +
+                        '<div class="quota-big-num' + (danger ? " danger" : "") + '">' + esc(t("quotaUsed", { pct: C.fmtPercent(ratio, 1) })) + '<span>' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 1 - ratio), 1) })) + '</span></div>' +
+                        '<div class="meter-bar big"><i class="' + (danger ? "c-cwrite" : "c-input") + '" style="width:' + pct.toFixed(1) + '%"></i></div>' +
+                        (usage.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(usage.resetsAt, now) })) + '</div>' : "") +
+                    '</div>';
+                } else {
+                    accountInner += '<div class="muted-line">' + esc(t("quotaNoDaily")) + '</div>';
+                }
+            }
+            if (funded) {
+                var promoIndex = 0;
+                [funded.promotion, funded.astraPromotion].forEach(function (p) {
+                    if (!p) return;
+                    var label = p.label || (p.model ? C.modelLabel({ id: p.model }, modelLabels()) : t("quotaPromo"));
+                    var badges = [];
+                    var exhausted = p.usedRatio !== null && p.usedRatio >= 1;
+                    if (p.available === false && !exhausted) badges.push({ text: t("quotaUnavailable"), tone: "tone-warn" });
+                    if (exhausted) badges.push({ text: t("quotaLimited"), tone: "tone-low" });
+                    accountInner += quotaMeterHtml({
+                        label: label,
+                        usedRatio: p.usedRatio,
+                        tone: promoIndex === 0 ? "c-output" : "c-reasoning",
+                        badges: badges,
+                        foot: p.resetsAt ? t("quotaResets", { time: C.fmtWhen(p.resetsAt, now) }) : ""
+                    });
+                    promoIndex += 1;
+                });
+                var ev = funded.ergoVoucher;
+                if (ev) {
+                    if (ev.status === "claimable") {
+                        accountInner += '<div class="muted-line">' + esc(t("quotaErgoClaimable")) + '</div>';
+                    }
+                    if (ev.activeVoucher && (ev.status === "active" || ev.status === "exhausted" || ev.status === "expired")) {
+                        var av = ev.activeVoucher;
+                        var exhaustedVoucher = av.exhausted || ev.status === "exhausted";
+                        accountInner += quotaMeterHtml({
+                            label: t("quotaErgo"),
+                            usedRatio: av.usedRatio,
+                            tone: "c-cread",
+                            badges: exhaustedVoucher ? [{ text: t("quotaLimited"), tone: "tone-low" }] : [],
+                            foot: av.expiresAt ? t("quotaExpires", { time: C.fmtWhen(av.expiresAt, now) }) : ""
+                        });
+                    }
+                }
+                if (usage && (usage.totals.messages > 0 || usage.totals.tokens > 0)) {
+                    accountInner += '<div class="meter-foot">' + esc(t("quotaAccountTotals", { messages: C.fmtInt(usage.totals.messages), tokens: C.fmtTokens(usage.totals.tokens) })) + '</div>';
+                }
+            }
+            var authLike = function (msg) { return /auth|login|sign[ -]?in|session_expired|unauthor/i.test(String(msg || "")); };
+            if (!usage && !funded) {
+                var accErr = errors.account || errors.usage || errors.funded;
+                if (accErr && !authLike(accErr) && accErr !== "unavailable") {
+                    accountInner += '<div class="muted-line warn">' + esc(t("quotaAccountError", { error: accErr })) + '</div>';
+                } else {
+                    accountInner += '<div class="muted-line">' + esc(t("quotaNone")) + '</div>';
+                }
+            } else if (errors.usage || errors.funded) {
+                var partErr = errors.usage || errors.funded;
+                if (!authLike(partErr)) accountInner += '<div class="muted-line warn">' + esc(t("quotaAccountError", { error: partErr })) + '</div>';
+            }
+        }
+
+        var limits = data.limits;
+        var limitsErr = data.errors && data.errors.limits;
+        var consoleInner = "";
+        if (limits && (limits.go || (limits.budgets && limits.budgets.length))) {
+            if (limits.go) {
+                var m = limits.go.monthly;
+                var pctM = Math.max(0, Math.min(100, num(m.percent)));
+                var dangerM = m.limited || pctM >= 100;
+                consoleInner += '<div class="quota-big">' +
+                    '<div class="quota-big-top"><span>' + esc(t("quotaMonthly")) + '</span>' + (m.limited ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + '</div>' +
+                    '<div class="quota-big-num' + (dangerM ? " danger" : "") + '">' + esc(C.fmtPercent(pctM / 100, 1)) + '<span>' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 100 - pctM) / 100, 1) })) + '</span></div>' +
+                    '<div class="meter-bar big"><i class="' + (dangerM ? "c-cwrite" : "c-input") + '" style="width:' + pctM.toFixed(1) + '%"></i></div>' +
+                    (m.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(m.resetsAt, now) })) + '</div>' : "") +
+                '</div>';
+                consoleInner += meterHtml(t("quotaWeekly"), limits.go.weekly, "c-output", now);
+                consoleInner += meterHtml(t("quotaRolling"), limits.go.rolling, "c-reasoning", now);
+            }
+            (limits.budgets || []).slice(0, 4).forEach(function (b) {
+                var pctB = b.limit > 0 ? Math.max(0, Math.min(100, (b.spent / b.limit) * 100)) : 0;
+                var dangerB = pctB >= 100;
+                consoleInner += '<div class="meter">' +
+                    '<div class="meter-top"><span class="meter-label">' + esc(b.shared ? t("quotaBudgetShared") : t("quotaBudget")) + '</span>' +
+                    '<span class="meter-pct' + (dangerB ? " danger" : "") + '">' + esc(C.fmtCost(b.spent) + " / " + C.fmtCost(b.limit)) + '</span></div>' +
+                    '<div class="meter-bar"><i class="' + (dangerB ? "c-cwrite" : "c-cread") + '" style="width:' + pctB.toFixed(1) + '%"></i></div>' +
+                    (b.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(b.resetsAt, now) })) + '</div>' : "") +
+                '</div>';
+            });
+        } else if (!limits && limitsErr) {
+            consoleInner = '<div class="muted-line warn">' + esc(t("quotaError", { error: limitsErr })) + '</div>';
+        } else {
+            consoleInner = '<div class="muted-line">' + esc(t("quotaConsoleNone")) + '</div>';
+        }
+
+        var head = sectionTitle(t("quotaTitle"), "");
+        var html = '<div class="quota-group"><div class="quota-sub">' + esc(t("quotaAccount")) + '</div><div class="quota">' + accountInner + '</div></div>';
+        html += '<div class="quota-group"><div class="quota-sub">' + esc(t("quotaConsole")) + (limits && limits.workspace && limits.workspace.name ? " · " + esc(limits.workspace.name) : "") + '</div><div class="quota">' + consoleInner + '</div></div>';
+        return '<section class="block">' + head + html + '</section>';
+    }
     // ---- tab renderers ------------------------------------------------------------------
 
     function sessionMeta(info, tools) {
         var parts = [];
-        var model = info.model;
-        if (model && typeof model === "object") parts.push((model.id || t("unknownModel")) + (model.variant ? " · " + model.variant : ""));
-        else if (typeof model === "string" && model) parts.push(model);
+        if (info.model) parts.push(C.modelLabel(info.model, modelLabels()));
         if (info.agent) parts.push("Agent " + info.agent);
         if (info.time && (info.time.updated || info.time.created)) parts.push(t("updatedAt") + " " + C.fmtDateTime(info.time.updated || info.time.created));
         if (tools) parts.push(t("steps") + " " + C.fmtInt(tools.steps) + " · " + t("prompts") + " " + C.fmtInt(tools.prompts));
@@ -503,14 +712,18 @@
         var tokens = C.normalizeTokens(info.tokens);
         var total = C.totalTokens(tokens);
         var hit = C.cacheHitRate(tokens);
+        var meta = sessionMeta(info, s.tools);
+        var modelRef = info.model ? C.modelRef(info.model) : "";
         html += heroHtml({
             title: info.title || t("untitled"),
-            meta: sessionMeta(info, s.tools),
+            meta: meta,
+            metaTitle: modelRef ? modelRef + " · " + meta : meta,
             badge: cacheBadge(hit),
             total: total,
             cost: num(info.cost),
             tokens: tokens
         });
+        if (s.partial) html += '<div class="muted-line warn">' + esc(t("sessionPartial")) + '</div>';
         html += tokenCardsHtml(tokens);
         if (s.tools) {
             html += toolsSection(t("toolsTitle"), t("toolsCalls", { n: C.fmtInt(s.tools.calls) }), s.tools, C.topToolEntries(s.tools.byName, 10));
@@ -544,6 +757,7 @@
             [t("prompts"), C.fmtInt(stats.prompts), "", ""],
             [t("steps"), C.fmtInt(stats.steps), "", ""]
         ]);
+        if (kind === "today") html += quotaSection(data);
         var totals = stats.tools.totals;
         if (totals.calls > 0 || stats.tools.usage.length > 0) {
             var entries = stats.tools.usage.length
@@ -812,6 +1026,8 @@
         ".activity i.on{background:var(--accent)}",
         ".activity i.off{background:var(--track)}",
         ".axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}",
+        ".quota-group{display:flex;flex-direction:column;gap:8px}",
+        ".quota-sub{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.02em}",
         ".quota{display:flex;flex-direction:column;gap:10px}",
         ".quota-big{background:var(--bg-soft);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}",
         ".quota-big-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted);font-weight:600}",

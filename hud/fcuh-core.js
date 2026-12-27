@@ -71,7 +71,21 @@
             statsEmpty: "该时间范围内暂无用量数据",
             todayRange: "今天 00:00 至现在（UTC+08:00）",
             allRange: "全部时间，截至现在",
-            quotaTitle: "订阅额度消耗",
+            quotaTitle: "额度消耗",
+            quotaDaily: "每日额度",
+            quotaAccount: "FreeCode 账号",
+            quotaUsed: "已用 {{pct}}",
+            quotaPromo: "模型促销额度",
+            quotaErgo: "Ergo 额度",
+            quotaErgoClaimable: "有可领取的 Ergo 额度",
+            quotaErgoStatus: "Ergo 状态：{{status}}",
+            quotaConsole: "OpenCode Go / Console",
+            quotaConsoleNone: "OpenCode Console 未登录，无 Go / Console 额度可显示（与 FreeCode 额度无关）。",
+            quotaExpires: "到期 {{time}}",
+            quotaUnavailable: "当前不可用",
+            quotaAccountTotals: "账号累计 {{messages}} 条消息 · {{tokens}} tok",
+            quotaNoDaily: "今日暂无每日额度消耗记录",
+            sessionPartial: "部分消息未能读取，当前显示的是已读取部分。",
             quotaMonthly: "每月额度",
             quotaWeekly: "每周额度",
             quotaRolling: "滚动窗口（5 小时）",
@@ -80,7 +94,8 @@
             quotaLeft: "剩余 {{pct}}",
             quotaBudget: "预算",
             quotaBudgetShared: "共享预算",
-            quotaNone: "当前账号未返回订阅额度信息",
+            quotaNone: "未读取到 FreeCode 额度信息（请确认已登录 FreeCode 账号）",
+            quotaAccountError: "账号额度读取失败：{{error}}",
             quotaError: "额度读取失败：{{error}}",
             quotaWorkspace: "工作区：{{name}}",
             updatedAt: "更新",
@@ -144,7 +159,21 @@
             statsEmpty: "No usage in this range yet",
             todayRange: "Today 00:00 until now (UTC+08:00)",
             allRange: "All time, up to now",
-            quotaTitle: "Subscription limits",
+            quotaTitle: "Allowance usage",
+            quotaDaily: "Daily allowance",
+            quotaAccount: "FreeCode account",
+            quotaUsed: "{{pct}} used",
+            quotaPromo: "Model promo allowance",
+            quotaErgo: "Ergo allowance",
+            quotaErgoClaimable: "An Ergo allowance is ready to claim",
+            quotaErgoStatus: "Ergo status: {{status}}",
+            quotaConsole: "OpenCode Go / Console",
+            quotaConsoleNone: "OpenCode Console isn't signed in, so there are no Go / Console limits to show (unrelated to your FreeCode allowance).",
+            quotaExpires: "Ends {{time}}",
+            quotaUnavailable: "Unavailable",
+            quotaAccountTotals: "Account total: {{messages}} messages · {{tokens}} tok",
+            quotaNoDaily: "No daily allowance usage recorded today",
+            sessionPartial: "Some messages couldn't be read; showing what was loaded.",
             quotaMonthly: "Monthly",
             quotaWeekly: "Weekly",
             quotaRolling: "Rolling (5 hours)",
@@ -153,7 +182,8 @@
             quotaLeft: "{{pct}} left",
             quotaBudget: "Budget",
             quotaBudgetShared: "Shared budget",
-            quotaNone: "No subscription limits returned for this account",
+            quotaNone: "No FreeCode allowance data (make sure you're signed in to FreeCode)",
+            quotaAccountError: "Failed to read account allowance: {{error}}",
             quotaError: "Failed to read limits: {{error}}",
             quotaWorkspace: "Workspace: {{name}}",
             updatedAt: "Updated",
@@ -275,9 +305,19 @@
         return M[p.month - 1] + " " + p.day + ", " + pad2(p.hours) + ":" + pad2(p.minutes);
     }
 
+    /** Accepts epoch seconds/milliseconds or an ISO date string. Returns milliseconds, or 0. */
+    function toMillis(value) {
+        if (typeof value === "string") {
+            var parsed = Date.parse(value);
+            return Number.isFinite(parsed) ? parsed : 0;
+        }
+        var n = num(value);
+        if (n > 0 && n < 1e12) n *= 1000;
+        return n > 0 ? n : 0;
+    }
+
     function fmtWhen(ts, now) {
-        var value = num(ts);
-        if (value > 0 && value < 1e12) value *= 1000;
+        var value = toMillis(ts);
         if (!value) return "";
         var d = zoneParts(value);
         var ref = zoneParts(now === undefined ? Date.now() : now);
@@ -333,39 +373,171 @@
         return { calls: 0, succeeded: 0, failed: 0, unfinished: 0, byName: {}, steps: 0, prompts: 0, messages: 0 };
     }
 
+    function firstObject() {
+        for (var i = 0; i < arguments.length; i++) {
+            var v = arguments[i];
+            if (v && typeof v === "object" && !Array.isArray(v)) return v;
+        }
+        return null;
+    }
+
+    /**
+     * Normalizes the message shapes the engine can return:
+     *   { id, type, data: { tokens, cost, model, time, content } }   (projection row)
+     *   { info: { ... }, parts: [...] }                               (wire message)
+     *   { id, role, tokens, cost, model, time, content }              (flat message)
+     */
+    function viewMessage(message) {
+        if (!message || typeof message !== "object") return null;
+        var info = firstObject(message.info);
+        var data = firstObject(message.data);
+        var primary = data || info || message;
+        var type = "";
+        var typeCandidates = [message.type, message.role, info && info.type, info && info.role, data && data.type, data && data.role, primary.type, primary.role];
+        for (var i = 0; i < typeCandidates.length; i++) {
+            var candidate = typeCandidates[i];
+            if (candidate === "user" || candidate === "assistant") { type = candidate; break; }
+            if (!type && typeof candidate === "string" && candidate) type = candidate;
+        }
+        if (!type) return null;
+        var tokens = firstObject(data && data.tokens, info && info.tokens, message.tokens, primary.tokens);
+        // model may be an object or a plain string ("freecode/free" / "free"); firstObject() would drop strings.
+        var rawModel = data && data.model ? data.model : info && info.model ? info.model : message.model ? message.model : primary.model;
+        var model = normalizeModel(rawModel);
+        var cost = data && data.cost !== undefined ? data.cost
+            : info && info.cost !== undefined ? info.cost
+            : message.cost !== undefined ? message.cost
+            : primary.cost;
+        var time = message.time_created;
+        if (time === undefined || time === null) time = message.timeCreated;
+        if ((time === undefined || time === null) && primary.time && typeof primary.time === "object") time = primary.time.created;
+        if ((time === undefined || time === null) && message.time && typeof message.time === "object") time = message.time.created;
+        if ((time === undefined || time === null) && info && info.time && typeof info.time === "object") time = info.time.created;
+        var timeMs = toMillis(time);
+        var parts = [];
+        var seen = [];
+        [message.parts, info && info.parts, data && data.parts, message.content, info && info.content, data && data.content, primary.content, primary.parts].forEach(function (list) {
+            if (Array.isArray(list) && seen.indexOf(list) < 0) { seen.push(list); parts = parts.concat(list); }
+        });
+        return {
+            type: type,
+            tokens: tokens,
+            model: model,
+            cost: num(cost),
+            time: timeMs,
+            agent: (typeof (data && data.agent) === "string" && data.agent) || (typeof (info && info.agent) === "string" && info.agent) || (typeof message.agent === "string" && message.agent) || "",
+            parts: parts
+        };
+    }
+
+    /**
+     * Returns { name, status } for a tool part, or null. Accepts flat parts ({ type:'tool', name, state })
+     * as well as parts whose type/name/state live in nested data/info objects ({ type:'tool', data:{ name, state } }).
+     */
+    function toolPartInfo(part) {
+        if (!part || typeof part !== "object") return null;
+        var sources = [part];
+        var d = firstObject(part.data), i = firstObject(part.info);
+        if (d) sources.push(d);
+        if (i) sources.push(i);
+        var isTool = false;
+        for (var s = 0; s < sources.length && !isTool; s++) if (sources[s].type === "tool") isTool = true;
+        if (!isTool) return null;
+        function pick(key) {
+            for (var k = 0; k < sources.length; k++) {
+                var v = sources[k][key];
+                if (v !== undefined && v !== null && v !== "") return v;
+            }
+            return undefined;
+        }
+        var name = pick("name") || pick("tool") || pick("toolName") || "unknown";
+        if (typeof name !== "string") name = "unknown";
+        var state = pick("state");
+        var status = state && typeof state === "object" ? state.status : state;
+        if (typeof status !== "string" || !status) {
+            var direct = pick("status");
+            status = typeof direct === "string" ? direct : "";
+        }
+        return { name: name, status: status };
+    }
+
+    function accumulateToolParts(summary, parts) {
+        if (!Array.isArray(parts)) return;
+        for (var j = 0; j < parts.length; j++) {
+            var tool = toolPartInfo(parts[j]);
+            if (!tool) continue;
+            var entry = summary.byName[tool.name];
+            if (!entry) entry = summary.byName[tool.name] = { name: tool.name, calls: 0, succeeded: 0, failed: 0, unfinished: 0 };
+            summary.calls += 1;
+            entry.calls += 1;
+            if (tool.status === "completed") {
+                summary.succeeded += 1;
+                entry.succeeded += 1;
+            } else if (tool.status === "error") {
+                summary.failed += 1;
+                entry.failed += 1;
+            } else {
+                summary.unfinished += 1;
+                entry.unfinished += 1;
+            }
+        }
+    }
+
     function summarizeMessages(messages, acc) {
         var summary = acc || emptyToolSummary();
         if (!Array.isArray(messages)) return summary;
         for (var i = 0; i < messages.length; i++) {
-            var message = messages[i];
-            if (!message || typeof message !== "object") continue;
+            var view = viewMessage(messages[i]);
+            if (!view) continue;
             summary.messages += 1;
-            if (message.type === "user") summary.prompts += 1;
-            if (message.type !== "assistant") continue;
+            if (view.type === "user") summary.prompts += 1;
+            if (view.type !== "assistant") continue;
             summary.steps += 1;
-            var content = Array.isArray(message.content) ? message.content : [];
-            for (var j = 0; j < content.length; j++) {
-                var part = content[j];
-                if (!part || part.type !== "tool") continue;
-                var name = typeof part.name === "string" && part.name ? part.name : "unknown";
-                var entry = summary.byName[name];
-                if (!entry) entry = summary.byName[name] = { name: name, calls: 0, succeeded: 0, failed: 0, unfinished: 0 };
-                summary.calls += 1;
-                entry.calls += 1;
-                var status = part.state && part.state.status;
-                if (status === "completed") {
-                    summary.succeeded += 1;
-                    entry.succeeded += 1;
-                } else if (status === "error") {
-                    summary.failed += 1;
-                    entry.failed += 1;
-                } else {
-                    summary.unfinished += 1;
-                    entry.unfinished += 1;
-                }
-            }
+            accumulateToolParts(summary, view.parts);
         }
         return summary;
+    }
+
+    /**
+     * Aggregates one session's messages with the same rules as the engine stats query:
+     * only user/assistant messages, tokens from the message itself, nothing at or after `cutoff`.
+     * Using the stats snapshot time as cutoff keeps "session <= today <= month <= all".
+     */
+    function aggregateSession(messages, options) {
+        var opts = options || {};
+        var cutoff = num(opts.cutoff) > 0 ? num(opts.cutoff) : 0;
+        var tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+        var tools = emptyToolSummary();
+        var out = { tokens: tokens, cost: 0, steps: 0, prompts: 0, messages: 0, model: null, agent: "", firstTime: 0, lastTime: 0, tools: tools };
+        if (!Array.isArray(messages)) return out;
+        for (var i = 0; i < messages.length; i++) {
+            var view = viewMessage(messages[i]);
+            if (!view || (view.type !== "user" && view.type !== "assistant")) continue;
+            if (cutoff && view.time > 0 && view.time >= cutoff) continue;
+            out.messages += 1;
+            if (view.type === "user") { out.prompts += 1; tools.prompts += 1; }
+            if (view.time > 0) {
+                if (!out.firstTime || view.time < out.firstTime) out.firstTime = view.time;
+                if (view.time > out.lastTime) out.lastTime = view.time;
+            }
+            if (view.type !== "assistant") continue;
+            out.steps += 1;
+            tools.steps += 1;
+            var tk = normalizeTokens(view.tokens);
+            tokens.input += tk.input;
+            tokens.output += tk.output;
+            tokens.reasoning += tk.reasoning;
+            tokens.cacheRead += tk.cacheRead;
+            tokens.cacheWrite += tk.cacheWrite;
+            out.cost += view.cost;
+            if (view.model) out.model = view.model;
+            if (view.agent) out.agent = view.agent;
+            accumulateToolParts(tools, view.parts);
+        }
+        tools.messages = out.messages;
+        tools.prompts = out.prompts;
+        tools.steps = out.steps;
+        return out;
     }
 
     function topToolEntries(byName, limit) {
@@ -450,6 +622,135 @@
         };
     }
 
+    // ---- Model labels -----------------------------------------------------------------------
+
+    // Mirrors the funded-model catalog shipped in the desktop runtime (runtime.mjs).
+    var BUILTIN_MODEL_LABELS = {
+        free: "DeepSeek 4.1 Flash 12-14",
+        "muse-ember": "Muse Ember 1.1",
+        "gpt-astra": "GPT-6.3 Astra",
+        ergo: "Ergo",
+        "gemini-neon": "Gemini Helium"
+    };
+
+    function normalizeModel(model) {
+        if (!model) return null;
+        if (typeof model === "string") {
+            var s = model.trim();
+            if (!s) return null;
+            var slash = s.indexOf("/");
+            if (slash > 0) return { id: s.slice(slash + 1), providerID: s.slice(0, slash), variant: "" };
+            return { id: s, providerID: "", variant: "" };
+        }
+        if (typeof model !== "object") return null;
+        var id = typeof model.id === "string" ? model.id : typeof model.modelID === "string" ? model.modelID : "";
+        if (!id) return null;
+        return {
+            id: id,
+            providerID: typeof model.providerID === "string" ? model.providerID : typeof model.provider === "string" ? model.provider : "",
+            variant: typeof model.variant === "string" ? model.variant : ""
+        };
+    }
+
+    function modelLabel(model, labels) {
+        var m = normalizeModel(model);
+        if (!m) return t("unknownModel");
+        var pool = labels && typeof labels === "object" ? labels : {};
+        var label = pool[m.id] || pool[m.id.toLowerCase()] || BUILTIN_MODEL_LABELS[m.id] || BUILTIN_MODEL_LABELS[m.id.toLowerCase()] || m.id;
+        if (m.variant && m.variant !== "default") label += " · " + m.variant;
+        return label;
+    }
+
+    /** Technical model reference such as freecode/free or freecode/free#fast (for subtitles and tooltips). */
+    function modelRef(model) {
+        var m = normalizeModel(model);
+        if (!m) return "";
+        return (m.providerID ? m.providerID + "/" : "") + m.id + (m.variant && m.variant !== "default" ? "#" + m.variant : "");
+    }
+
+    // ---- Account allowance (FreeCode cloud usage + funded models) ---------------------------
+
+    function ratioOrNull(value) {
+        if (value === null || value === undefined) return null;
+        var n = Number(value);
+        if (!Number.isFinite(n)) return null;
+        return Math.max(0, Math.min(1, n));
+    }
+
+    function normalizePromotion(p) {
+        if (!p || typeof p !== "object") return null;
+        var ratio = ratioOrNull(p.usedRatio);
+        if (ratio === null && typeof p.model !== "string" && typeof p.label !== "string") return null;
+        return {
+            model: typeof p.model === "string" ? p.model : "",
+            label: typeof p.label === "string" && p.label ? p.label : "",
+            usedRatio: ratio,
+            available: typeof p.available === "boolean" ? p.available : null,
+            resetsAt: p.resetsAt === undefined || p.resetsAt === null ? null : p.resetsAt
+        };
+    }
+
+    function normalizeFunded(raw) {
+        if (!raw || typeof raw !== "object" || raw._tag === "Failure") return null;
+        var labels = Object.create(null);
+        var models = [];
+        var list = Array.isArray(raw.models) ? raw.models : [];
+        list.forEach(function (m) {
+            if (!m || typeof m !== "object" || typeof m.id !== "string" || !m.id) return;
+            var label = typeof m.label === "string" && m.label ? m.label : BUILTIN_MODEL_LABELS[m.id] || m.id;
+            labels[m.id] = label;
+            models.push({ id: m.id, label: label, freeForNewChatsUntil: m.freeForNewChatsUntil || null });
+        });
+        var voucher = null;
+        var ev = raw.ergoVoucher;
+        if (ev && typeof ev === "object" && typeof ev.status === "string") {
+            var av = ev.activeVoucher && typeof ev.activeVoucher === "object" ? ev.activeVoucher : null;
+            voucher = {
+                status: ev.status,
+                activeVoucher: av ? {
+                    usedRatio: ratioOrNull(av.usedRatio),
+                    expiresAt: av.expiresAt || null,
+                    exhausted: av.exhausted === true || ev.status === "exhausted",
+                    limitMicrousd: num(av.limitMicrousd),
+                    committedMicrousd: num(av.committedMicrousd)
+                } : null
+            };
+        }
+        return {
+            labels: labels,
+            models: models,
+            promotion: normalizePromotion(raw.promotion),
+            astraPromotion: normalizePromotion(raw.astraPromotion),
+            ergoVoucher: voucher
+        };
+    }
+
+    /** Normalizes the result of the local usage-hud-account bridge (FreeCode account usage + funded models). */
+    function normalizeAccount(raw) {
+        if (!raw || typeof raw !== "object") return null;
+        var uraw = raw.usage;
+        if (uraw && typeof uraw === "object" && uraw.usage && typeof uraw.usage === "object") uraw = uraw.usage;
+        var usage = null;
+        if (uraw && typeof uraw === "object") {
+            var today = uraw.today && typeof uraw.today === "object" ? uraw.today : {};
+            var totals = uraw.totals && typeof uraw.totals === "object" ? uraw.totals : {};
+            usage = {
+                todayUsedRatio: ratioOrNull(today.usedRatio),
+                resetsAt: today.resetsAt || null,
+                totals: { messages: num(totals.messages), tokens: num(totals.tokens) },
+                memberSince: typeof uraw.memberSince === "string" ? uraw.memberSince : null
+            };
+        }
+        var funded = normalizeFunded(raw.funded);
+        var srcErrors = raw.errors && typeof raw.errors === "object" ? raw.errors : {};
+        var errors = {};
+        if (srcErrors.usage) errors.usage = String(srcErrors.usage);
+        if (srcErrors.funded) errors.funded = String(srcErrors.funded);
+        if (srcErrors.account) errors.account = String(srcErrors.account);
+        if (raw.funded && raw.funded._tag === "Failure" && !errors.funded) errors.funded = String(raw.funded.code || "unavailable");
+        return { usage: usage, funded: funded, errors: errors };
+    }
+
     /** Parses `/api/experimental/usage/limits` (Go allowance + Console budgets). */
     function normalizeLimits(raw) {
         if (!raw || typeof raw !== "object") return null;
@@ -522,6 +823,7 @@
         fmtClock: fmtClock,
         fmtDateTime: fmtDateTime,
         fmtWhen: fmtWhen,
+        toMillis: toMillis,
         monthTitle: monthTitle,
         fmtDayLabel: fmtDayLabel,
         zoneParts: zoneParts,
@@ -532,9 +834,17 @@
         totalTokens: totalTokens,
         cacheHitRate: cacheHitRate,
         emptyToolSummary: emptyToolSummary,
+        viewMessage: viewMessage,
         summarizeMessages: summarizeMessages,
+        aggregateSession: aggregateSession,
         topToolEntries: topToolEntries,
+        normalizeModel: normalizeModel,
+        modelLabel: modelLabel,
+        modelRef: modelRef,
         normalizeStats: normalizeStats,
+        normalizePromotion: normalizePromotion,
+        normalizeFunded: normalizeFunded,
+        normalizeAccount: normalizeAccount,
         normalizeLimits: normalizeLimits,
         buildDaySeries: buildDaySeries,
         httpError: httpError
