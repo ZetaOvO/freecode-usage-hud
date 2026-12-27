@@ -1,0 +1,200 @@
+# FreeCode Usage HUD
+
+**English** | [简体中文](README.md)
+
+A Token usage HUD for the **FreeCode desktop client**, following the layout and information architecture of [opencode-usage-hud](https://github.com/ZetaOvO/opencode-usage-hud).
+
+The HUD sits in the bottom-right corner of the local window; it can be dragged and collapsed into a pill. Expanded, it offers four tabs:
+
+| Tab | Content |
+| --- | --- |
+| Session | Token split, cache hit rate, cost, tool call count and success rate for the current conversation; use the drop-down to switch to another session |
+| Today | Tokens, cost, sessions / subagents / prompts / steps from 00:00 today until now, plus allowance usage (account daily allowance, model promotional allowance, Ergo allowance) and model usage |
+| Month | Month-to-date totals; also shows a daily usage heatmap (a 16-week grid), a bar chart of daily activity this month and allowance usage |
+| All time | Cumulative totals over all history |
+
+- The interface language follows the client language (Chinese first, falling back to English); the default look is the FreeCode original style, switching between light and dark with the local window background. Click `◐` in the header to switch to Classic blue or Terminal (see [HUD styles](#hud-styles)).
+- Refreshes automatically every 30 seconds, or roughly every 2 minutes while collapsed to a pill. If the first statistics load fails (for example right after the client starts and the engine is not ready yet), it retries at 2s → 5s → 10s → 20s and resets once a load succeeds.
+- Click `↻` in the header to refresh manually, `—` to collapse to the pill; pressing `Esc` while focus is inside the HUD also collapses it.
+- Model names are shown as readable names (`free` → `DeepSeek 4.1 Flash 12-14`, `muse-ember` → `Muse Ember 1.1`, `gpt-astra` → `GPT-6.3 Astra`, `ergo` → `Ergo`, `gemini-neon` → `Gemini Helium`), preferring `funded.models[].label` returned by the account API; the technical id (such as `freecode/free`) is shown as a subtitle, and `variant: "default"` is not appended to the name.
+
+## Screenshots
+
+Light-theme images are the default below; in GitHub dark mode the matching dark-theme images appear automatically. The Chinese README shows the Chinese interface: [README.md](README.md).
+
+**About the screenshots.** Every image was rendered by this repository's real `hud\fcuh-ui.js` in a static test page and then cropped (transparent background, 2× pixel density). The test page uses fictional demo sessions and statistics: the session titles, model usage and all numbers were invented for the demo, and none is a capture of a real session on a machine. The screenshots match the client file layout of `0.1.0-rc.2038`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/styles.png">
+  <img src="assets/en/light/styles.png" width="524" alt="The HUD style panel opened from the ◐ button in the header, offering FreeCode, Classic blue and Terminal">
+</picture>
+
+*The style panel opened from `◐` in the header; clicking an option applies it at once.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/session.png">
+  <img src="assets/en/light/session.png" width="524" alt="Session tab: session drop-down, hero card, five token cards and tool call list">
+</picture>
+
+*Session tab.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/today.png">
+  <img src="assets/en/light/today.png" width="524" alt="Today tab: today's tokens, eight metric cards, allowance usage and model usage">
+</picture>
+
+*Today tab: today's tokens, eight metric cards, allowance usage and model usage.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/month-heatmap.png">
+  <img src="assets/en/light/month-heatmap.png" width="524" alt="Month tab scrolled to the daily usage heatmap and daily activity chart">
+</picture>
+
+*Month tab scrolled to the daily usage heatmap and the daily activity chart.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/month-quota.png">
+  <img src="assets/en/light/month-quota.png" width="524" alt="Bottom of the month tab: daily allowance, model promotional allowance and Ergo allowance">
+</picture>
+
+*Bottom of the Month tab: daily allowance, model promotional allowance and Ergo allowance.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/all.png">
+  <img src="assets/en/light/all.png" width="524" alt="All time tab">
+</picture>
+
+*All time tab.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/terminal.png">
+  <img src="assets/en/light/terminal.png" width="524" alt="Terminal style, which is always dark, on the Today tab">
+</picture>
+
+*Terminal style (always dark), Today tab.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/pill.png">
+  <img src="assets/en/light/pill.png" width="226" alt="The collapsed pill showing today's tokens">
+</picture>
+
+*The collapsed pill: shows today's tokens; click to expand.*
+
+## HUD styles
+
+The HUD's look is kept apart from its interface logic: every style is defined in `window.FCUH_THEMES` in `hud\fcuh-themes.js` as plain data (CSS variables and logo), and `fcuh-ui.js` inlines the variables on the HUD root element. Three styles are built in:
+
+| Style | id | Notes |
+| --- | --- | --- |
+| FreeCode original (default) | `freecode` | Taken from the FreeCode client's UI tokens: paper-white / ink neutral surfaces, `Public Sans` UI font + `Paper Mono` numeric font, two-plate `$` logo, a five-stop gradient strip on top of the panel and under the active tab, and the five token colours remapped to the logo palette; light/dark follows the window |
+| Classic blue | `classic` | The HUD's early blue/grey look: blue accent, `▦` icon, system fonts, blue/green/purple/orange/red tokens; light/dark follows the window |
+| Terminal | `terminal` | Taken from the freecode.sh website: `#0f1315` dark background + `#00afdd` cyan accent, `Paper Mono` throughout, uppercase tabs, a seven-stop arc gradient, smaller corner radii; always dark |
+
+- **Switching**: click `◐` in the header to open the style panel above the tabs; picking a style applies it at once and writes it to `localStorage` (the `style` field of key `freecode-usage-hud:v1`), so it is kept next time. With focus inside the HUD, `Esc` first closes the style panel and a second press collapses to the pill.
+- **Changing / adding a style**: edit `hud\fcuh-themes.js` (each style is an `{ id, name: { zh, en }, mode, logo, glyph, swatch, vars }` object; the field comments are at the top of the file), then run `apply-hud.ps1` again and fully restart the client. If `fcuh-themes.js` is missing or `window.FCUH_THEMES` is empty, the HUD falls back to the stylesheet defaults (the classic blue look) and hides the `◐` button; a stored style id that does not exist also falls back to the first style in the list.
+- `mode`: `auto` follows the local window's light/dark mode, `light` / `dark` pin it. `logo`: `plates` draws the two-plate logo from `swatch`, `glyph` shows the single character in `glyph`. `swatch` needs at least 2 colours and forms the gradient chip in the style panel (and the logo gradient with `plates`).
+- `vars` is split into `base` (applies in both modes), `light` and `dark` (override `base`); keys must be CSS custom properties starting with `--`, and values must not contain `; < > "`. All supported variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `--bg` `--bg-soft` `--bg-hover` `--fg` `--fg-2` `--muted` `--faint` `--line` `--track` | Panel, cards, hover, text levels, dividers and progress bar track |
+| `--accent` `--ok` `--warn` `--low` `--shadow` | Accent, ok / warning / critical status colours, shadow |
+| `--grad` `--stripe-h` `--tab-ink` `--tab-inset` `--spark` | Top gradient strip of the panel and its height, the active-tab underline (solid `--accent` when unset) and its left/right inset, the pill dot |
+| `--heat` | Fill of used cells in the heatmap (same as `--accent` when unset); opacity steps are computed by the UI |
+| `--logo-bg` `--logo-fg` | Background and text colour of the glyph logo (the `plates` gradient comes from `swatch`) |
+| `--font-ui` `--font-num` | UI font, large-number font (inherited by default) |
+| `--r-panel` `--r-card` `--r-card-sm` `--r-ctl` `--r-cell` `--r-pill` `--r-bar` | Corner radii of panel, card, small card, buttons/selects, heatmap cells, pill and progress bars |
+| `--c-input` `--c-output` `--c-reasoning` `--c-cread` `--c-cwrite` | Token colours (input / output / reasoning / cache read / cache write) |
+
+## Why an injected adaptation
+
+FreeCode's current plugin system only supports Agent Plugins (skills + MCP servers) and has **no Rune GUI plugin interface like OpenCode Desktop V2**, so `plugin.toml` + in-process Rune components cannot be installed directly. This project therefore follows the approach of the Chinese localisation pack `freecode-zh-cn` and injects into the installed client in a reversible way:
+
+1. `patch-usage-hud.cjs` registers the read-only IPC channels `local:usage-hud` and `local:usage-hud-account` in `resources\app\desktop\main.cjs`, and exposes `window.localFreecode.usageHud({ path })` and `window.localFreecode.usageHudAccount()` in `preload.cjs`. The latter calls the client's own `runtime.accountUsage()` and `runtime.fundedPickerModels()` in the context of the signed-in account and returns FreeCode account usage (daily used ratio, reset time, cumulative messages / tokens) and the available model catalogue (promotional allowance, Ergo allowance); when not signed in it returns an error code instead of throwing.
+2. `apply-hud.ps1` copies `hud\fcuh-themes.js`, `hud\fcuh-core.js` and `hud\fcuh-ui.js` into `dist\hud\` and injects three `<script>` tags in that order before `</body>` in `dist\local.html` (satisfying the page CSP `script-src 'self'`).
+3. The HUD uses IPC to have the main process read the local engine through the existing `runtime.api('GET', path)`; it never touches the network or the engine port directly.
+
+The main process only allows the following read-only paths and rejects all others:
+
+- `/api/experimental/session/stats`
+- `/api/session`, `/api/session/active`, `/api/session/{id}`, `/api/session/{id}/message`
+
+The OpenCode Go / Console subscription quota endpoints (`/api/experimental/usage/limits`) are not on the allow list; the plugin reads and displays no OpenCode subscription data.
+
+## Requirements
+
+- The Windows FreeCode desktop client, default install path `%LOCALAPPDATA%\Programs\freecode`.
+- Node.js (as with the localisation pack, the patch script needs `node` on `PATH`).
+- This adaptation targets the client file layout of `0.1.0-rc.2038`. If a client update moves the injection anchors, the script stops with an error instead of writing a half-applied patch.
+
+## Install and uninstall
+
+From PowerShell in this project folder:
+
+```powershell
+# Install (or update to the version in this repository)
+powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1
+
+# Uninstall the HUD (leaves the localisation pack untouched)
+powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1
+```
+
+After installing, **quit FreeCode completely (including the tray / background process) and start it again**; the HUD appears then. The scripts can be run repeatedly; after updating, run `apply-hud.ps1` again to replace the managed block.
+
+If the client is not in the default location, pass `-InstallDir`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1 -InstallDir "D:\Apps\freecode"
+powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\freecode"
+```
+
+## Using it with the localisation pack
+
+- Recommended order: **run the localisation pack's `apply-zh.ps1` first, then `apply-hud.ps1`**.
+- The localisation pack's `apply-zh.ps1` can be run repeatedly; it does not remove the HUD injection.
+- The localisation pack's `restore-en.ps1` overwrites `local.html` and `main.cjs` from its original backups, which also removes the HUD injection (without leaving broken script references). If you still want the HUD after restoring English, run `apply-hud.ps1` once more.
+- To uninstall only the HUD use `restore-hud.ps1`: it removes just the HUD's managed block, script files and backup folder and leaves the localisation untouched.
+
+## Data, privacy and diagnostic log
+
+- **Read-only local engine**: the HUD only sends `GET` requests and changes no session, prompt, model or configuration.
+- **No external services**: the scripts under `hud\` (including `fcuh-themes.js`, which only holds style data) contain no `fetch`, `XMLHttpRequest`, WebSocket or remote address; data comes only from `window.localFreecode.usageHud` and `window.localFreecode.usageHudAccount`.
+- **Diagnostic log**: to locate problems when API fields differ from expectations, the injected main-process code appends a few diagnostic lines to `%TEMP%\freecode-usage-hud.log` (i.e. `os.tmpdir()`, at most 40 lines). The log contains request paths (session ids are logged only as the kind `[ses|local|msg|other]`), HTTP status, elapsed time, error messages, and the response field structure on the first success of each request kind (field names and types, no field values); it also records summaries of `tokens`/`models[0]`/`range` from the stats endpoint, the top-level keys and `info`/`data` sub-keys of the first message page, a numeric summary of `tokens` on the first assistant message of the first page (only input/output/reasoning/cache.read/cache.write values), and the shape returned by the account bridge. On failure it may include up to 240 characters of the engine's error response. Session titles, bodies and message content are never logged. The file can be deleted at any time without affecting anything.
+
+## Definitions
+
+- **Total tokens**: Today / Month / All time come from the engine's `/api/experimental/session/stats`; the current session comes from the paginated `/api/session/{id}/message` messages (`limit=200`, then `cursor` only, without repeating `order`). Both count only `user` and `assistant` messages and cut off at the `now` timestamp of the same stats snapshot (`time_created < now`), so "session ≤ today ≤ month ≤ all time". Tool call counts and success rates are also counted from the tool parts of assistant messages (`completed` succeeded, `error` failed, anything else unfinished).
+- **Cache read/write, reasoning tokens**: taken directly from `tokens.reasoning` and `tokens.cache.read`/`tokens.cache.write` in messages/stats; nothing is estimated or invented. In practice the FreeCode engine currently writes 0 for the cache and reasoning fields (see Known limitations), so when cache read and cache write are both 0 the header shows a neutral "No cache recorded" instead of a red "cache hit rate 0.0%"; once the engine records reasoning or cache, the real values are shown automatically.
+- **Daily usage heatmap** (Month tab): a GitHub-style grid, 16 columns (weeks) × 7 rows (Monday to Sunday), the last column aligned to today; cells after today stay blank and today's cell is outlined. To the right of the title it shows "Last 16 weeks · Total … · Peak … (M/D)", and hovering a cell shows that day's usage ("1.23M tokens" or "No usage"). Because `activity` in the stats endpoint only has step counts, daily token totals are requested day by day from `/api/experimental/session/stats` using `Asia/Shanghai` calendar days (today cut off at the current moment, without `tools=detail`); past days are cached for the lifetime of this run, today refreshes on a 20 second TTL, failures retry after 30 seconds, and a batch failure shows "N days failed to load". Today's cell prefers the Today total from the header so numbers agree on the same page.
+- **Quota usage** comes from the FreeCode account allowance (the "FreeCode account" group), read through `usageHudAccount()`. The daily allowance shows the used/left split of `today.usedRatio` and `resetsAt`; `promotion` / `astraPromotion` each show one used ratio (`available === false` is marked "Unavailable"); `ergoVoucher` shows either a claim hint or the active voucher's used ratio and expiry time depending on status; when there is no daily record it shows "No daily allowance usage recorded today". Both the Today and Month tabs show this group.
+
+## Known limitations
+
+- This project is an **unofficial injected adaptation**, not an official FreeCode plugin; FreeCode auto-updates may overwrite files under `resources\app`, and `apply-hud.ps1` has to be run again after an update.
+- FreeCode does not expose a reliable "currently open session" to the renderer, so the current session is inferred in this order: the running session in `runningChats()` → `/api/session/active` → the most recently active session. If the inference is wrong, pick a session with the drop-down below the tabs; a manual choice survives automatic refreshes.
+- The session list merges the project/chat summaries from `recent()` with the engine's `/api/session` list; sessions run by an external Harness may have unreadable engine messages, in which case a notice is shown. `/api/session/{id}` is only used to fill in title/agent/time (the engine may return an empty `data`); a missing title falls back to the title in the session list.
+- The current session reads at most 40 pages of messages (8000 messages); beyond that, or if a page fails midway, the session tab notes "Some messages couldn't be read; showing what was loaded."
+- FreeCode account quota requires the client to be signed in; when signed out it shows "No FreeCode allowance data (make sure you're signed in to FreeCode)", and other read errors show the error code directly. The "account total" returned by the account API is the historical total recorded in the cloud and is not on the same basis as the all-time token total from the local engine stats; the two are not expected to be equal.
+- Sessions for which the engine has not recorded reasoning or cache tokens show 0 as they are, not an estimate. On the local FreeCode engine tested (`opencode.db` and `/api/experimental/session/stats`), `tokens.reasoning`, `tokens.cache.read` and `tokens.cache.write` are 0 for every session, so reasoning, cache read and cache write all show 0 and the header shows "No cache recorded"; that is engine-side data, not the HUD failing to read it. Once the engine reports those fields they are displayed without any change here.
+- The daily usage heatmap sends one read-only stats request for each of the last 16 weeks (112 days, most of them empty), so the first visit to the Month tab briefly shows "Reading daily usage for the last 16 weeks…"; days that fail to load count as 0 in tooltips and the title total, and the number of failed days is noted under the chart.
+- "Today / Month" are divided by UTC+08:00 (`Asia/Shanghai`), matching the reference plugin, and do not follow the system time zone.
+- The default style's `Public Sans` / `Paper Mono` fonts are registered globally by the FreeCode client's own stylesheet (the HUD reads the host page's fonts); on a test page without the client, or if the client renames its fonts, they fall back to system fonts without affecting function. Styles apply only to the HUD itself and do not change the client UI.
+- Rendering and interaction have been verified in a static test page with fictional data; the first end-to-end check of real engine fields requires restarting FreeCode. If a tab reports a load failure, please share the contents of `%TEMP%\freecode-usage-hud.log` so the field mapping can be fixed.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `apply-hud.ps1` | Copies the HUD scripts (themes / core / ui) to `dist\hud\` and calls `patch-usage-hud.cjs` to inject them |
+| `restore-hud.ps1` | Removes the managed block, `dist\hud\` and the `.hud-backup\` backup folder |
+| `patch-usage-hud.cjs` | Injects / restores `main.cjs`, `preload.cjs` and `local.html`; supports `--restore` and idempotent re-patching |
+| `hud\fcuh-themes.js` | HUD style registry (FreeCode original / Classic blue / Terminal): CSS variables, fonts, radii, logo type and palette, pure data; loaded first |
+| `hud\fcuh-core.js` | Data normalisation, session message aggregation, model name mapping, allowance normalisation, formatting, UTC+08:00 date maths and Chinese/English messages |
+| `hud\fcuh-ui.js` | HUD interface (Shadow DOM isolating host styles), style application and picker, IPC calls |
+
+Before the first injection `patch-usage-hud.cjs` backs up the original files to `desktop\.hud-backup\` and `dist\.hud-backup\`; restoration goes by the `freecode-usage-hud:start/end` markers, so it does not depend on whether the backup files are stale.
+
+## Credits and license
+
+- The layout, metrics and allowance presentation follow [opencode-usage-hud](https://github.com/ZetaOvO/opencode-usage-hud) by the same author; this repository reimplements them for FreeCode's data channels and page structure and contains no Rune components.
+- This project is not affiliated with FreeCode and is released under the MIT License; see [LICENSE](LICENSE).

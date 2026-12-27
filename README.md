@@ -1,5 +1,7 @@
 # FreeCode Usage HUD
 
+**简体中文** | [English](README.en.md)
+
 参考 [opencode-usage-hud](https://github.com/ZetaOvO/opencode-usage-hud) 的界面与信息架构，为 **FreeCode 桌面客户端** 适配的 Token 用量悬浮窗。
 
 悬浮窗出现在本地窗口右下角，可拖动、可收起为胶囊。展开后提供四个页签：
@@ -15,6 +17,68 @@
 - 每 30 秒自动刷新；收起为胶囊时约 2 分钟刷新一次。首屏统计读取失败（例如客户端刚启动、引擎尚未就绪）时，会按 2s → 5s → 10s → 20s 自动重试，成功后清零。
 - 点击标题栏的 `↻` 可手动刷新，`—` 收起为胶囊；焦点在悬浮窗内时按 `Esc` 也可收起。
 - 模型名称显示为可读名称（如 `free` → `DeepSeek 4.1 Flash 12-14`，`muse-ember` → `Muse Ember 1.1`，`gpt-astra` → `GPT-6.3 Astra`，`ergo` → `Ergo`，`gemini-neon` → `Gemini Helium`），优先使用账号接口返回的 `funded.models[].label`；技术 id（如 `freecode/free`）作为副标题显示，`variant: "default"` 不追加到名称后。
+
+## 截图
+
+下面默认显示白底浅色主题；GitHub 处于深色模式时会自动换成对应的深色主题截图。英文界面见 [README.en.md](README.en.md)。
+
+**关于截图。** 截图由本仓库真实的 `hud\fcuh-ui.js` 在静态测试页中渲染后裁剪得到（透明背景，2 倍像素密度），测试页使用虚构的演示会话与统计数据；其中的会话标题、模型用量和所有数字均为虚构演示数据，不是本机真实会话的截屏。截图对应的客户端文件结构为 `0.1.0-rc.2038`。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/styles.png">
+  <img src="assets/zh/light/styles.png" width="524" alt="点击标题栏的 ◐ 展开 HUD 风格面板，可选 FreeCode 原色、经典蓝、终端">
+</picture>
+
+*点击标题栏的 `◐` 展开风格面板，点选即切换。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/session.png">
+  <img src="assets/zh/light/session.png" width="524" alt="当前会话页签：会话下拉框、Hero 卡、五张 Token 卡与工具调用">
+</picture>
+
+*当前会话页签。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/today.png">
+  <img src="assets/zh/light/today.png" width="524" alt="本日页签：当日 Token、八项指标、额度消耗与模型用量">
+</picture>
+
+*本日页签：当日 Token、八项指标、额度消耗与模型用量。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/month-heatmap.png">
+  <img src="assets/zh/light/month-heatmap.png" width="524" alt="本月页签滚动到每日用量热力图与本月每日活跃度">
+</picture>
+
+*本月页签滚动到每日用量热力图与本月每日活跃度。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/month-quota.png">
+  <img src="assets/zh/light/month-quota.png" width="524" alt="本月页签底部：每日额度、模型促销额度与 Ergo 额度">
+</picture>
+
+*本月页签底部：每日额度、模型促销额度与 Ergo 额度。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/all.png">
+  <img src="assets/zh/light/all.png" width="524" alt="全部时间页签">
+</picture>
+
+*全部时间页签。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/terminal.png">
+  <img src="assets/zh/light/terminal.png" width="524" alt="终端风格（始终为深色）下的本日页签">
+</picture>
+
+*终端风格（始终为深色），本日页签。*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/pill.png">
+  <img src="assets/zh/light/pill.png" width="226" alt="收起后的胶囊，显示当日 Token">
+</picture>
+
+*收起后的胶囊：显示当日 Token，点击展开。*
 
 ## HUD 风格
 

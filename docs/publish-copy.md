@@ -1,6 +1,6 @@
 # 上传到新仓库的文案（待审阅）
 
-> 本文件是上传到新仓库时的文案底稿。仓库已创建并推送：<https://github.com/ZetaOvO/freecode-usage-hud>（公开）。ABOUT 描述与 Topics 已按第 2、3 节填写；Release 尚未发布，用第 5 节文案即可。
+> 本文件是上传到新仓库时的文案底稿。仓库已创建并推送：<https://github.com/ZetaOvO/freecode-usage-hud>（公开）。ABOUT 描述与 Topics 已按第 2、3 节填写；Release v0.3.0 已按第 5 节文案发布。README 已双语化（`README.md` 中文为默认，`README.en.md` 英文），截图位于 `assets/{zh,en}/{light,dark}/`。
 
 ## 1. 仓库名
 
@@ -109,7 +109,7 @@ Windows + Node.js，apply-hud.ps1 安装后完全退出重启 FreeCode 即可。
 
 ## 8. 上传前检查清单
 
-- [ ] 仓库内没有密钥、令牌、账号信息（当前仓库只含脚本、样式、README、LICENSE 与本文案）
+- [x] 仓库内没有密钥、令牌、账号信息（当前仓库只含脚本、样式、双语 README、LICENSE、`assets/` 截图与本文案）
 - [ ] `apply-hud.ps1` / `restore-hud.ps1` 保持 UTF-8 BOM + CRLF（Windows PowerShell 5.1 读中文需要）
 - [ ] `hud\` 三个脚本无 `fetch` / `XMLHttpRequest` / 远程地址
 - [ ] 选择仓库可见性（公开 / 私有）后再添加远程并推送
