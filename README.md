@@ -8,7 +8,7 @@
 | --- | --- |
 | 当前会话 | 当前对话的 Token 构成、缓存命中率、成本、工具调用次数与成功率；可在下拉框切换其他会话 |
 | 本日 | 今天 00:00 至现在的 Token、成本、会话/子代理/提示词/步骤，以及额度消耗（账号每日额度、模型促销额度、Ergo 额度）和模型用量 |
-| 本月 | 本月累计；额外显示每日活跃度柱状图与额度消耗 |
+| 本月 | 本月累计；额外显示每日用量热力图（近 16 周方格板）、本月每日活跃度柱状图与额度消耗 |
 | 全部时间 | 全部历史累计 |
 
 - 界面语言跟随客户端语言（中文优先，回退英文），明暗主题跟随本地窗口背景自动切换。
@@ -27,8 +27,9 @@ FreeCode 目前的插件体系只支持 Agent Plugins（skills + MCP servers）�
 主进程只放行以下只读路径，其他路径一律拒绝：
 
 - `/api/experimental/session/stats`
-- `/api/experimental/usage/limits`
 - `/api/session`、`/api/session/active`、`/api/session/{id}`、`/api/session/{id}/message`
+
+OpenCode Go / Console 的订阅额度接口（`/api/experimental/usage/limits`）不在放行范围内，插件不读取、不显示任何 OpenCode 订阅数据。
 
 ## 环境要求
 
@@ -68,15 +69,14 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 - **只读本机引擎**：HUD 只发送 `GET` 请求，不修改会话、提示词、模型或任何配置。
 - **不访问外部服务**：`fcuh-core.js` / `fcuh-ui.js` 不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
-- **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径（会话 id 只记录 `[ses|local|msg|other]` 类型）、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；还会记录统计接口的 `tokens`/`models[0]`/`range` 摘要、消息首页的顶层键与 `info`/`data` 子键名、账号桥接返回的形状。失败时可能附带最多 240 字符的引擎错误响应片段。不记录会话标题、正文或消息内容。可随时删除该文件，不影响使用。
+- **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径（会话 id 只记录 `[ses|local|msg|other]` 类型）、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；还会记录统计接口的 `tokens`/`models[0]`/`range` 摘要、消息首页的顶层键与 `info`/`data` 子键名、消息首页中第一条 assistant 消息 `tokens` 的数值摘要（仅 input/output/reasoning/cache.read/cache.write 数值）、账号桥接返回的形状。失败时可能附带最多 240 字符的引擎错误响应片段。不记录会话标题、正文或消息内容。可随时删除该文件，不影响使用。
 
 ## 数据口径
 
 - **Token 总量**：本日 / 本月 / 全部取自引擎 `/api/experimental/session/stats`；当前会话取自 `/api/session/{id}/message` 的消息分页（`limit=200`，之后只带 `cursor`，不再重复 `order`）。两边都只统计 `user` 与 `assistant` 两类消息，并以同一次统计快照的时间 `now` 为截止时间（`time_created < now`），所以「当前会话 ≤ 本日 ≤ 本月 ≤ 全部」。工具调用次数与成功率也从 assistant 消息的 tool part 统计（`completed` 成功、`error` 失败、其余计为未完成）。
-- **缓存读写、推理 Token**：直接取消息/统计里的 `tokens.reasoning` 与 `tokens.cache.read`/`tokens.cache.write`，没有记录时如实显示 0。
-- **额度消耗**分两类来源：
-  - FreeCode 账号额度（「FreeCode 账号」分组）：来自 `usageHudAccount()`。每日额度显示 `today.usedRatio` 的已用/剩余比例与 `resetsAt`；`promotion` / `astraPromotion` 各显示一条已用比例（`available === false` 时标注「当前不可用」）；`ergoVoucher` 按状态显示可领取提示或当前券的已用比例与到期时间；没有每日记录时显示「今日暂无每日额度消耗记录」。
-  - OpenCode Go / Console 额度（「OpenCode Go / Console」分组）：仅当引擎 `/api/experimental/usage/limits` 返回非空数据时显示（每月/每周/5 小时滚动窗口与预算）；未登录 OpenCode Console 时接口返回 `null`，此时只显示一句说明，与 FreeCode 额度无关。
+- **缓存读写、推理 Token**：直接取消息/统计里的 `tokens.reasoning` 与 `tokens.cache.read`/`tokens.cache.write`，不估算、不伪造。FreeCode 引擎目前写入的缓存字段始终为 0（见「已知限制」），所以缓存读与缓存写都是 0 时，页头显示中性的「无缓存记录」而不是红色的「缓存命中率 0.0%」；引擎开始记录缓存后，会自动按真实数值显示命中率。
+- **每日用量热力图**（本月页）：GitHub 风格方格板，16 列（周）× 7 行（周一至周日），最后一列对齐到今天，今天之后的格子留空，今天的格子带描边。标题右侧显示「近 16 周 · 合计 … · 峰值 …（M/D）」，悬浮格子可看当日用量（「M月D日 — X Token」或「无用量」）。由于引擎统计接口的 `activity` 只有步数，每日 Token 合计按 `Asia/Shanghai` 日历日逐天请求 `/api/experimental/session/stats`（今天截止到当前时刻，不带 `tools=detail`）；过去的日子在本次运行期间缓存，今天按 20 秒 TTL 刷新，失败 30 秒后重试，批量失败时显示「有 N 天读取失败」。今天的格子优先采用页头的本日 Token 合计，保证同一页数字一致。
+- **额度消耗**来自 FreeCode 账号额度（「FreeCode 账号」分组）：由 `usageHudAccount()` 读取。每日额度显示 `today.usedRatio` 的已用/剩余比例与 `resetsAt`；`promotion` / `astraPromotion` 各显示一条已用比例（`available === false` 时标注「当前不可用」）；`ergoVoucher` 按状态显示可领取提示或当前券的已用比例与到期时间；没有每日记录时显示「今日暂无每日额度消耗记录」。本日页与本月页均显示该分组。
 
 ## 已知限制
 
@@ -85,7 +85,8 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 - 会话列表合并自 `recent()` 的项目/聊天摘要与引擎 `/api/session` 列表；由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。`/api/session/{id}` 目前只用于补充标题/Agent/时间（引擎可能返回空的 `data`），标题缺失时回退到会话列表中的标题。
 - 当前会话最多读取 40 页消息（8000 条），超出或中途某页失败时会在会话页提示「部分消息未能读取，当前显示的是已读取部分」。
 - FreeCode 账号额度依赖客户端已登录账号；未登录时显示「未读取到 FreeCode 额度信息」，其他读取错误会直接显示错误码。账号接口返回的「账号累计」是云端记录的历史总量，与本机引擎统计的全量 Token 口径不同，两者不要求相等。
-- 引擎没有记录推理或缓存 Token 的会话（例如当前 `free` 模型实测 reasoning/cache 均为 0）会如实显示 0，而不是按估算填充。
+- 引擎没有记录推理或缓存 Token 的会话会如实显示 0，而不是按估算填充。实测本机 FreeCode 引擎（`opencode.db` 与 `/api/experimental/session/stats`）对所有会话写入的 `tokens.cache.read` / `tokens.cache.write` 均为 0，因此缓存读/写显示为 0、页头显示「无缓存记录」；这是引擎侧的数据，不是悬浮窗漏读。引擎开始记录后无需改动即可显示真实数值。
+- 每日用量热力图需要为近 16 周（112 天，多数为空日）各发一次只读统计请求，首次打开本月页时会有短暂的「正在读取…」；读取失败的日子在悬停提示与标题合计中按 0 计入，并在图下方提示失败天数。
 - 「本日 / 本月」按 UTC+08:00（`Asia/Shanghai`）划分，与参考插件保持一致，不随系统时区变化。
 - 界面渲染与交互已在静态测试页中用虚构数据验证；实际引擎字段的首次端到端验证需要重启 FreeCode 后查看。若页签提示读取失败，请把 `%TEMP%\freecode-usage-hud.log` 的内容反馈出来以便修正字段映射。
 

@@ -20,6 +20,7 @@
 
     var state = {
         collapsed: false,
+        heat: { weeks: HEAT_WEEKS, startTs: 0, todayKey: "", byKey: {}, loading: false, error: null, fetchedAt: 0 },
         tab: "session",
         x: null,
         y: null,
@@ -39,6 +40,16 @@
     };
 
     var RETRY_DELAYS = [2000, 5000, 10000, 20000];
+    // Daily usage heatmap (month tab): trailing 16 weeks, one stats request per calendar day.
+    var HEAT_WEEKS = 16;
+    var HEAT_TTL_MS = 20000;
+    var HEAT_RETRY_MS = 30000;
+    var HEAT_CONCURRENCY = 6;
+    var HEAT_OPACITY = [0, 0.28, 0.5, 0.72, 1];
+    var EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // `YYYY-MM-DD` -> { key, stats, fetchedAt, error }. Past days stay cached for the session; today refreshes on the TTL.
+    var dayCache = Object.create(null);
+    var heatRun = null, heatAgain = false;
 
     function modelLabels() {
         var funded = state.account && state.account.funded;
@@ -180,14 +191,12 @@
             request(statsPath(dayStart, now, true)),
             request(statsPath(monthStart, now, true)),
             request(statsPath(0, now, true)),
-            request("/api/experimental/usage/limits"),
             request("/api/session?limit=50&order=desc"),
             request("/api/session/active"),
             bridgeCall("recent"),
             bridgeCall("runningChats")
         ]).then(function (r) {
-            var todayRes = r[0], monthRes = r[1], allRes = r[2], limitsRes = r[3];
-            var limitsReady = limitsRes && limitsRes.ok && limitsRes.json !== undefined;
+            var todayRes = r[0], monthRes = r[1], allRes = r[2];
             return {
                 now: now,
                 fetchedAt: Date.now(),
@@ -196,20 +205,17 @@
                 today: readStats(todayRes),
                 month: readStats(monthRes),
                 all: readStats(allRes),
-                limits: limitsReady ? C.normalizeLimits(limitsRes.json) : null,
-                chats: buildChats(r[6], r[7], r[4], r[5]),
+                chats: buildChats(r[5], r[6], r[3], r[4]),
                 errors: {
                     today: readStats(todayRes) ? null : C.httpError(todayRes),
                     month: readStats(monthRes) ? null : C.httpError(monthRes),
-                    all: readStats(allRes) ? null : C.httpError(allRes),
-                    limits: limitsReady ? null : C.httpError(limitsRes)
+                    all: readStats(allRes) ? null : C.httpError(allRes)
                 }
             };
         });
     }
 
-    // FreeCode allowance + funded models come from the account bridge (same data as the profile menu),
-    // not from /api/experimental/usage/limits (which is OpenCode Console/Go only and null when signed out).
+    // FreeCode allowance + funded models come from the account bridge (same data as the profile menu).
     function refreshAccount(force) {
         if (state.accountLoading) return;
         if (!force && state.account && Date.now() - state.accountAt < 30000) return;
@@ -352,6 +358,7 @@
             state.error = String((error && error.message) || error);
         }).then(function () {
             state.loading = false;
+            if (state.tab === "month" && state.data && !state.collapsed) ensureHeatmap(!!force);
             render();
             scheduleRetry(state.data);
             if (state.pendingRefresh) {
@@ -397,7 +404,11 @@
         return "tone-low";
     }
 
-    function cacheBadge(rate) {
+    function cacheBadge(rate, tokens) {
+        // A 0% hit rate and "the engine never recorded cache tokens" are different facts; don't show the former as a red 0.0%.
+        if (tokens && tokens.cacheRead === 0 && tokens.cacheWrite === 0) {
+            return '<span class="badge" title="' + esc(t("cacheHit") + " " + C.fmtPercent(rate, 1)) + '">' + esc(t("cacheNone")) + "</span>";
+        }
         return '<span class="badge ' + cacheTone(rate) + '">' + esc(t("cacheHit")) + " " + esc(C.fmtPercent(rate, 1)) + "</span>";
     }
 
@@ -511,6 +522,180 @@
         return '<section class="block">' + sectionTitle(t("modelsTitle"), C.fmtTokens(totalAll) + " tok") + '<div class="rows">' + rows + '</div></section>';
     }
 
+    // ---- daily usage heatmap (month tab) ------------------------------------------------
+
+    function fmtMonthDay(month, day) {
+        return C.lang() === "zh" ? month + "月" + day + "日" : EN_MONTHS[month - 1] + " " + day;
+    }
+
+    function fmtMonthNumDay(month, day) {
+        return C.lang() === "zh" ? month + "/" + day : EN_MONTHS[month - 1] + " " + day;
+    }
+
+    function heatLevel(value, max) {
+        if (!(value > 0) || !(max > 0)) return 0;
+        var r = value / max;
+        if (r <= 0.25) return 1;
+        if (r <= 0.5) return 2;
+        if (r <= 0.75) return 3;
+        return 4;
+    }
+
+    function heatStartTs(now) {
+        return C.startOfZoneDay(now) - (HEAT_WEEKS * 7 - 1) * C.DAY_MS;
+    }
+
+    function dayNeedsFetch(key, todayKey, now, force) {
+        var entry = dayCache[key];
+        if (!entry) return true;
+        if (key === todayKey) return !!force || !entry.fetchedAt || now - entry.fetchedAt >= HEAT_TTL_MS;
+        if (!entry.fetchedAt) return true;
+        return !!entry.error && now - entry.fetchedAt >= HEAT_RETRY_MS;
+    }
+
+    function publishHeat(key, entry) {
+        if (!entry || !entry.stats) return;
+        state.heat.byKey[key] = { total: C.totalTokens(entry.stats.tokens), steps: entry.stats.steps, sessions: entry.stats.sessions };
+    }
+
+    // Full stats for one Asia/Shanghai calendar day (today is clamped to now; tools detail is not needed here).
+    function loadDayStats(key, now) {
+        var b = C.zoneDayBounds(key);
+        if (!b) return Promise.resolve({ ok: false, status: 0, error: "invalid date" });
+        var from = b.from, to = b.to;
+        if (to > now) to = Math.max(from, now);
+        return request(statsPath(from, to, false)).then(function (res) {
+            var stats = readStats(res);
+            return stats ? { ok: true, stats: stats } : { ok: false, status: num(res && res.status), error: C.httpError(res) };
+        }, function (error) {
+            return { ok: false, status: 0, error: String((error && error.message) || error) };
+        });
+    }
+
+    // Loads (or retries) the trailing HEAT_WEEKS * 7 calendar days, a few requests at a time.
+    function ensureHeatmap(force) {
+        var now = Date.now();
+        var todayKey = C.zoneDateKey(now);
+        var startTs = heatStartTs(now);
+        state.heat.weeks = HEAT_WEEKS;
+        state.heat.startTs = startTs;
+        state.heat.todayKey = todayKey;
+        var stale = [];
+        for (var i = 0; i < HEAT_WEEKS * 7; i++) {
+            var key = C.zoneDateKey(startTs + i * C.DAY_MS);
+            var entry = dayCache[key];
+            if (entry && entry.stats) publishHeat(key, entry);
+            if (dayNeedsFetch(key, todayKey, now, force)) stale.push(key);
+        }
+        if (heatRun) {
+            if (force) heatAgain = true;
+            return heatRun;
+        }
+        if (!stale.length) {
+            state.heat.loading = false;
+            state.heat.error = null;
+            state.heat.fetchedAt = Date.now();
+            return Promise.resolve();
+        }
+        state.heat.loading = true;
+        state.heat.error = null;
+        heatRun = (function () {
+            var cursor = 0, failed = 0;
+            function worker() {
+                if (cursor >= stale.length) return Promise.resolve();
+                var dayKey = stale[cursor++];
+                return loadDayStats(dayKey, Date.now()).then(function (res) {
+                    var at = Date.now();
+                    if (res && res.ok && res.stats) {
+                        var entry = { key: dayKey, stats: res.stats, fetchedAt: at, error: null };
+                        dayCache[dayKey] = entry;
+                        publishHeat(dayKey, entry);
+                    } else {
+                        failed += 1;
+                        var prev = dayCache[dayKey] || { key: dayKey, stats: null };
+                        // Keep earlier good data for the cell; only the refresh attempt failed.
+                        dayCache[dayKey] = { key: dayKey, stats: prev.stats || null, fetchedAt: at, error: (res && res.error) || "error" };
+                    }
+                    return worker();
+                });
+            }
+            var workers = [];
+            for (var w = 0; w < Math.min(HEAT_CONCURRENCY, stale.length); w++) workers.push(worker());
+            return Promise.all(workers).then(function () {
+                state.heat.loading = false;
+                state.heat.error = failed > 0 ? t("heatError", { count: failed }) : null;
+                state.heat.fetchedAt = Date.now();
+                heatRun = null;
+                if (heatAgain) {
+                    heatAgain = false;
+                    ensureHeatmap(true);
+                }
+                if (state.data && state.tab === "month" && !state.collapsed) render();
+            });
+        })();
+        return heatRun;
+    }
+
+    // GitHub-style daily usage board: 16 columns (weeks) x 7 rows (Mon..Sun), aligned so the last column ends today.
+    function heatmapSection(data) {
+        var heat = state.heat;
+        var weeks = heat.weeks || HEAT_WEEKS;
+        var now = data.now || Date.now();
+        var todayKey = C.zoneDateKey(now);
+        var startTs = heat.startTs || heatStartTs(now);
+        var todayTotal = data.today ? C.totalTokens(data.today.tokens) : null;
+        var infos = [], max = 0, sum = 0, peak = null;
+        for (var i = 0; i < weeks * 7; i++) {
+            var ts = startTs + i * C.DAY_MS;
+            var key = C.zoneDateKey(ts);
+            var parts = C.zoneParts(ts);
+            var future = key > todayKey;
+            var entry = heat.byKey[key];
+            // Today's cell follows the header total so the same day never shows two different numbers.
+            var value = key === todayKey && todayTotal !== null ? todayTotal : (entry ? num(entry.total) : 0);
+            var info = { key: key, day: parts.day, month: parts.month, future: future, value: value };
+            infos.push(info);
+            if (!future) {
+                if (value > max) max = value;
+                sum += value;
+                if (value > 0 && (!peak || value > peak.value)) peak = info;
+            }
+        }
+        var weeksText = t("heatWeeks", { count: weeks });
+        var note = sum > 0
+            ? weeksText + t("heatTotal", { tokens: C.fmtTokens(sum) }) + (peak ? t("heatPeak", { tokens: C.fmtTokens(peak.value), date: fmtMonthNumDay(peak.month, peak.day) }) : "")
+            : weeksText;
+        var head = sectionTitle(t("heatTitle"), note);
+        // fetchedAt stays 0 until the first batch (success or failure) completes; before that the board would be all-empty.
+        if (!heat.fetchedAt) {
+            return '<section class="block heat-block heat-loading">' + head + '<div class="muted-line">' + esc(t("heatLoading", { weeks: weeks })) + '</div></section>';
+        }
+        var labels = String(t("heatDays") || "").split("|");
+        var cols = '<div class="heat-col heat-days" aria-hidden="true">' + labels.slice(0, 7).map(function (l) { return '<span>' + esc(l) + '</span>'; }).join("") + '</div>';
+        for (var w = 0; w < weeks; w++) {
+            var cells = "";
+            for (var r = 0; r < 7; r++) {
+                var cell = infos[w * 7 + r];
+                if (!cell || cell.future) { cells += '<i class="hc off" aria-hidden="true"></i>'; continue; }
+                var level = heatLevel(cell.value, max);
+                var tip = t("heatTip", { date: fmtMonthDay(cell.month, cell.day), value: cell.value > 0 ? t("heatValue", { tokens: C.fmtTokens(cell.value) }) : t("heatNone") });
+                cells += '<i class="hc lv' + level + (cell.key === todayKey ? " today" : "") + '" style="opacity:' + HEAT_OPACITY[level] + '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '"></i>';
+            }
+            cols += '<div class="heat-col">' + cells + '</div>';
+        }
+        var legend = '<div class="heat-legend">' +
+            '<span>' + esc(t("heatLess")) + '</span>' +
+            '<i class="hc lv0"></i>' + HEAT_OPACITY.slice(1).map(function (op) { return '<i class="hc lv4" style="opacity:' + op + '"></i>'; }).join("") +
+            '<span>' + esc(t("heatMore")) + '</span>' +
+            '<span class="heat-hint">' + esc(t("heatLegendHint")) + '</span>' +
+        '</div>';
+        return '<section class="block heat-block">' + head +
+            '<div class="heat-grid">' + cols + '</div>' +
+            (heat.error ? '<div class="muted-line warn">' + esc(heat.error) + '</div>' : "") +
+            legend +
+        '</section>';
+    }
+
     function activitySection(stats, monthStart, now) {
         var series = C.buildDaySeries(stats.activity, monthStart, now);
         var max = 0;
@@ -524,19 +709,6 @@
         function dayStartTs(d) { return Date.UTC(d.year, d.month - 1, d.day) - 8 * 3600000; }
         var axis = '<div class="axis"><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[0])) : "") + '</span><span>' + esc(C.fmtInt(max)) + ' ' + esc(t("steps")) + '</span><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[series.length - 1])) : "") + '</span></div>';
         return '<section class="block">' + head + '<div class="activity">' + bars + '</div>' + axis + '</section>';
-    }
-
-    // Legacy meter shape from /api/experimental/usage/limits: { percent (0..100 used), limited, resetsAt }.
-    function meterHtml(label, meter, tone, now) {
-        var pct = Math.max(0, Math.min(100, num(meter.percent)));
-        var danger = meter.limited || pct >= 100;
-        return '<div class="meter">' +
-            '<div class="meter-top"><span class="meter-label"><i class="dot ' + (danger ? "c-cwrite" : tone) + '"></i>' + esc(label) + '</span>' +
-            (meter.limited ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") +
-            '<span class="meter-pct' + (danger ? " danger" : "") + '">' + esc(C.fmtPercent(pct / 100, 1)) + '</span></div>' +
-            '<div class="meter-bar"><i class="' + (danger ? "c-cwrite" : tone) + '" style="width:' + pct.toFixed(1) + '%"></i></div>' +
-            '<div class="meter-foot">' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 100 - pct) / 100, 0) })) + (meter.resetsAt ? " · " + esc(t("quotaResets", { time: C.fmtWhen(meter.resetsAt, now) })) : "") + '</div>' +
-        '</div>';
     }
 
     // A meter driven by usedRatio (0..1, the share already consumed). badges: [{ text, tone }].
@@ -556,8 +728,7 @@
         '</div>';
     }
 
-    // FreeCode account allowance (daily / promo / Ergo) comes from the account bridge;
-    // /api/experimental/usage/limits only carries OpenCode Go / Console limits and is null when signed out.
+    // FreeCode account allowance (daily / promo / Ergo) comes from the account bridge.
     function quotaSection(data) {
         var acc = state.account;
         var now = data.now;
@@ -637,42 +808,9 @@
             }
         }
 
-        var limits = data.limits;
-        var limitsErr = data.errors && data.errors.limits;
-        var consoleInner = "";
-        if (limits && (limits.go || (limits.budgets && limits.budgets.length))) {
-            if (limits.go) {
-                var m = limits.go.monthly;
-                var pctM = Math.max(0, Math.min(100, num(m.percent)));
-                var dangerM = m.limited || pctM >= 100;
-                consoleInner += '<div class="quota-big">' +
-                    '<div class="quota-big-top"><span>' + esc(t("quotaMonthly")) + '</span>' + (m.limited ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + '</div>' +
-                    '<div class="quota-big-num' + (dangerM ? " danger" : "") + '">' + esc(C.fmtPercent(pctM / 100, 1)) + '<span>' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 100 - pctM) / 100, 1) })) + '</span></div>' +
-                    '<div class="meter-bar big"><i class="' + (dangerM ? "c-cwrite" : "c-input") + '" style="width:' + pctM.toFixed(1) + '%"></i></div>' +
-                    (m.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(m.resetsAt, now) })) + '</div>' : "") +
-                '</div>';
-                consoleInner += meterHtml(t("quotaWeekly"), limits.go.weekly, "c-output", now);
-                consoleInner += meterHtml(t("quotaRolling"), limits.go.rolling, "c-reasoning", now);
-            }
-            (limits.budgets || []).slice(0, 4).forEach(function (b) {
-                var pctB = b.limit > 0 ? Math.max(0, Math.min(100, (b.spent / b.limit) * 100)) : 0;
-                var dangerB = pctB >= 100;
-                consoleInner += '<div class="meter">' +
-                    '<div class="meter-top"><span class="meter-label">' + esc(b.shared ? t("quotaBudgetShared") : t("quotaBudget")) + '</span>' +
-                    '<span class="meter-pct' + (dangerB ? " danger" : "") + '">' + esc(C.fmtCost(b.spent) + " / " + C.fmtCost(b.limit)) + '</span></div>' +
-                    '<div class="meter-bar"><i class="' + (dangerB ? "c-cwrite" : "c-cread") + '" style="width:' + pctB.toFixed(1) + '%"></i></div>' +
-                    (b.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(b.resetsAt, now) })) + '</div>' : "") +
-                '</div>';
-            });
-        } else if (!limits && limitsErr) {
-            consoleInner = '<div class="muted-line warn">' + esc(t("quotaError", { error: limitsErr })) + '</div>';
-        } else {
-            consoleInner = '<div class="muted-line">' + esc(t("quotaConsoleNone")) + '</div>';
-        }
-
+        // Only the FreeCode account group is rendered here; third-party subscription limits are never read or displayed.
         var head = sectionTitle(t("quotaTitle"), "");
         var html = '<div class="quota-group"><div class="quota-sub">' + esc(t("quotaAccount")) + '</div><div class="quota">' + accountInner + '</div></div>';
-        html += '<div class="quota-group"><div class="quota-sub">' + esc(t("quotaConsole")) + (limits && limits.workspace && limits.workspace.name ? " · " + esc(limits.workspace.name) : "") + '</div><div class="quota">' + consoleInner + '</div></div>';
         return '<section class="block">' + head + html + '</section>';
     }
     // ---- tab renderers ------------------------------------------------------------------
@@ -718,7 +856,7 @@
             title: info.title || t("untitled"),
             meta: meta,
             metaTitle: modelRef ? modelRef + " · " + meta : meta,
-            badge: cacheBadge(hit),
+            badge: cacheBadge(hit, tokens),
             total: total,
             cost: num(info.cost),
             tokens: tokens
@@ -745,7 +883,7 @@
         if (kind === "today") { title = t("tabToday"); meta = t("todayRange"); }
         else if (kind === "month") { title = C.monthTitle(now); meta = "UTC+08:00"; }
         else { title = t("tabAll"); meta = t("allRange"); }
-        var html = heroHtml({ title: title, meta: meta, badge: cacheBadge(hit), total: total, cost: stats.cost, tokens: tokens });
+        var html = heroHtml({ title: title, meta: meta, badge: cacheBadge(hit, tokens), total: total, cost: stats.cost, tokens: tokens });
         html += cardsHtml([
             [t("input"), C.fmtTokens(tokens.input), TOKEN_COLORS.input, exactTitle(tokens.input)],
             [t("output"), C.fmtTokens(tokens.output), TOKEN_COLORS.output, exactTitle(tokens.output)],
@@ -767,6 +905,7 @@
         }
         html += modelsSection(stats.models);
         if (kind === "month") {
+            html += heatmapSection(data);
             html += activitySection(stats, data.monthStart, now);
             html += quotaSection(data);
         }
@@ -835,6 +974,8 @@
         }
         shadow.innerHTML = "<style>" + CSS + "</style>" + '<div class="fcuh" data-theme="' + theme + '">' + inner + "</div>";
         applyPosition();
+        // The heatmap fetches its own per-day stats lazily, only while the month tab is on screen.
+        if (state.tab === "month" && data && !state.collapsed && !state.error) ensureHeatmap(false);
     }
 
     function applyPosition() {
@@ -1021,6 +1162,18 @@
         ".picker{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}",
         ".picker select{flex:1 1 auto;min-width:0;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--bg-soft);color:var(--fg);font:inherit;font-size:12px;padding:0 8px;outline:none}",
         ".picker select:focus{border-color:var(--accent)}",
+        ".heat-block{background:var(--bg-soft);border-radius:12px;padding:11px 12px 10px;gap:9px}",
+        ".heat-grid{display:flex;align-items:flex-start;justify-content:center;gap:4px}",
+        ".heat-col{display:flex;flex-direction:column;gap:4px;flex:0 0 auto}",
+        ".heat-days{width:12px;gap:4px}",
+        ".heat-days span{display:block;height:22px;line-height:22px;text-align:center;font-size:9px;color:var(--faint);flex:none}",
+        ".hc{display:block;width:22px;height:22px;border-radius:4px;background:var(--accent);flex:none}",
+        ".hc.lv0{background:var(--track)}",
+        ".hc.off{background:transparent}",
+        ".hc.today{box-shadow:0 0 0 1.5px var(--fg),0 0 0 3px var(--bg-soft)}",
+        ".heat-legend{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--faint)}",
+        ".heat-legend .hc{width:10px;height:10px;border-radius:2px}",
+        ".heat-hint{margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".activity{display:flex;align-items:flex-end;gap:3px;height:58px;padding:0 1px}",
         ".activity i{flex:1 1 0;border-radius:3px 3px 1px 1px;min-height:2px}",
         ".activity i.on{background:var(--accent)}",

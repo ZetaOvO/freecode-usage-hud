@@ -42,6 +42,7 @@
             cacheWrite: "缓存写",
             cost: "成本",
             cacheHit: "缓存命中率",
+            cacheNone: "无缓存记录",
             exact: "精确值 {{n}}",
             compose: "Token 构成",
             toolsTitle: "工具调用",
@@ -59,8 +60,21 @@
             streak: "连续活跃",
             modelsTitle: "模型用量",
             modelsEmpty: "暂无模型用量数据",
-            activityTitle: "每日活跃度（步数）",
+            activityTitle: "本月每日活跃度",
             activityEmpty: "本月暂无活跃记录",
+            heatTitle: "每日用量热力图",
+            heatLoading: "正在读取近 {{weeks}} 周每日用量…",
+            heatWeeks: "近 {{count}} 周",
+            heatTotal: " · 合计 {{tokens}}",
+            heatPeak: " · 峰值 {{tokens}}（{{date}}）",
+            heatLess: "少",
+            heatMore: "多",
+            heatNone: "无用量",
+            heatValue: "{{tokens}} Token",
+            heatTip: "{{date}} — {{value}}",
+            heatLegendHint: "悬浮查看当日用量",
+            heatError: "有 {{count}} 天读取失败",
+            heatDays: "一| |三| |五| |日",
             sessionPicker: "切换会话",
             noSession: "暂无可识别的会话",
             noSessionHint: "开始一个对话后，这里会显示它的 Token 用量。也可以在侧栏打开任意会话后点刷新。",
@@ -79,25 +93,16 @@
             quotaErgo: "Ergo 额度",
             quotaErgoClaimable: "有可领取的 Ergo 额度",
             quotaErgoStatus: "Ergo 状态：{{status}}",
-            quotaConsole: "OpenCode Go / Console",
-            quotaConsoleNone: "OpenCode Console 未登录，无 Go / Console 额度可显示（与 FreeCode 额度无关）。",
             quotaExpires: "到期 {{time}}",
             quotaUnavailable: "当前不可用",
             quotaAccountTotals: "账号累计 {{messages}} 条消息 · {{tokens}} tok",
             quotaNoDaily: "今日暂无每日额度消耗记录",
             sessionPartial: "部分消息未能读取，当前显示的是已读取部分。",
-            quotaMonthly: "每月额度",
-            quotaWeekly: "每周额度",
-            quotaRolling: "滚动窗口（5 小时）",
             quotaResets: "重置于 {{time}}",
             quotaLimited: "已用尽",
             quotaLeft: "剩余 {{pct}}",
-            quotaBudget: "预算",
-            quotaBudgetShared: "共享预算",
             quotaNone: "未读取到 FreeCode 额度信息（请确认已登录 FreeCode 账号）",
             quotaAccountError: "账号额度读取失败：{{error}}",
-            quotaError: "额度读取失败：{{error}}",
-            quotaWorkspace: "工作区：{{name}}",
             updatedAt: "更新",
             justNow: "刚刚",
             sessionRunning: "运行中",
@@ -130,6 +135,7 @@
             cacheWrite: "Cache write",
             cost: "Cost",
             cacheHit: "Cache hit rate",
+            cacheNone: "No cache recorded",
             exact: "Exact value {{n}}",
             compose: "Token mix",
             toolsTitle: "Tool calls",
@@ -147,8 +153,21 @@
             streak: "Streak",
             modelsTitle: "Models",
             modelsEmpty: "No model usage yet",
-            activityTitle: "Daily activity (steps)",
+            activityTitle: "Daily activity this month",
             activityEmpty: "No activity this month",
+            heatTitle: "Daily usage heatmap",
+            heatLoading: "Reading daily usage for the last {{weeks}} weeks…",
+            heatWeeks: "Last {{count}} weeks",
+            heatTotal: " · Total {{tokens}}",
+            heatPeak: " · Peak {{tokens}} ({{date}})",
+            heatLess: "Less",
+            heatMore: "More",
+            heatNone: "No usage",
+            heatValue: "{{tokens}} tokens",
+            heatTip: "{{date}} — {{value}}",
+            heatLegendHint: "Hover for daily usage",
+            heatError: "{{count}} days failed to load",
+            heatDays: "M| |W| |F| |S",
             sessionPicker: "Switch session",
             noSession: "No session detected",
             noSessionHint: "Start a conversation and its token usage shows up here. You can also open a chat in the sidebar and hit Refresh.",
@@ -167,25 +186,16 @@
             quotaErgo: "Ergo allowance",
             quotaErgoClaimable: "An Ergo allowance is ready to claim",
             quotaErgoStatus: "Ergo status: {{status}}",
-            quotaConsole: "OpenCode Go / Console",
-            quotaConsoleNone: "OpenCode Console isn't signed in, so there are no Go / Console limits to show (unrelated to your FreeCode allowance).",
             quotaExpires: "Ends {{time}}",
             quotaUnavailable: "Unavailable",
             quotaAccountTotals: "Account total: {{messages}} messages · {{tokens}} tok",
             quotaNoDaily: "No daily allowance usage recorded today",
             sessionPartial: "Some messages couldn't be read; showing what was loaded.",
-            quotaMonthly: "Monthly",
-            quotaWeekly: "Weekly",
-            quotaRolling: "Rolling (5 hours)",
             quotaResets: "Resets {{time}}",
             quotaLimited: "Limit reached",
             quotaLeft: "{{pct}} left",
-            quotaBudget: "Budget",
-            quotaBudgetShared: "Shared budget",
             quotaNone: "No FreeCode allowance data (make sure you're signed in to FreeCode)",
             quotaAccountError: "Failed to read account allowance: {{error}}",
-            quotaError: "Failed to read limits: {{error}}",
-            quotaWorkspace: "Workspace: {{name}}",
             updatedAt: "Updated",
             justNow: "just now",
             sessionRunning: "running",
@@ -751,37 +761,16 @@
         return { usage: usage, funded: funded, errors: errors };
     }
 
-    /** Parses `/api/experimental/usage/limits` (Go allowance + Console budgets). */
-    function normalizeLimits(raw) {
-        if (!raw || typeof raw !== "object") return null;
-        var v = raw.data && typeof raw.data === "object" ? raw.data : raw.data === null ? null : raw;
-        if (!v || typeof v !== "object") return null;
-        var w = v.workspace;
-        if (!w || typeof w !== "object" || typeof w.usageURL !== "string") return null;
-        function meter(m) {
-            return m && typeof m === "object" && typeof m.percent === "number" && typeof m.limited === "boolean" && typeof m.resetsAt === "number"
-                ? { percent: Math.max(0, Math.min(100, num(m.percent))), limited: m.limited, resetsAt: num(m.resetsAt) }
-                : null;
-        }
-        var go = null;
-        if (v.go && typeof v.go === "object") {
-            var rolling = meter(v.go.rolling);
-            var weekly = meter(v.go.weekly);
-            var monthly = meter(v.go.monthly);
-            if (rolling && weekly && monthly) go = { rolling: rolling, weekly: weekly, monthly: monthly };
-        }
-        var budgets = Array.isArray(v.budgets)
-            ? v.budgets.filter(function (b) {
-                  return b && typeof b === "object" && typeof b.id === "string" && typeof b.limit === "number" && typeof b.spent === "number";
-              }).map(function (b) {
-                  return { id: b.id, limit: num(b.limit), spent: num(b.spent), resetsAt: num(b.resetsAt), shared: b.shared === true };
-              })
-            : [];
-        return {
-            workspace: { id: typeof w.id === "string" ? w.id : "", name: typeof w.name === "string" ? w.name : "", usageURL: w.usageURL },
-            go: go,
-            budgets: budgets
-        };
+    /** Parses `YYYY-MM-DD` into Asia/Shanghai day bounds [from, to] in epoch ms, or null when invalid. */
+    function zoneDayBounds(key) {
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof key === "string" ? key : "");
+        if (!m) return null;
+        var year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+        if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+        var from = Date.UTC(year, month - 1, day) - ZONE_OFFSET_MS;
+        var check = zoneParts(from);
+        if (check.year !== year || check.month !== month || check.day !== day) return null;
+        return { from: from, to: from + DAY_MS - 1 };
     }
 
     /** One entry per UTC+08:00 calendar day from startTs through endTs, gaps filled with 0. */
@@ -830,6 +819,7 @@
         startOfZoneDay: startOfZoneDay,
         startOfZoneMonth: startOfZoneMonth,
         zoneDateKey: zoneDateKey,
+        zoneDayBounds: zoneDayBounds,
         normalizeTokens: normalizeTokens,
         totalTokens: totalTokens,
         cacheHitRate: cacheHitRate,
@@ -845,7 +835,6 @@
         normalizePromotion: normalizePromotion,
         normalizeFunded: normalizeFunded,
         normalizeAccount: normalizeAccount,
-        normalizeLimits: normalizeLimits,
         buildDaySeries: buildDaySeries,
         httpError: httpError
     };
