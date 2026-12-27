@@ -59,7 +59,7 @@ feat: FreeCode Usage HUD — read-only token usage overlay for FreeCode desktop
   - **FreeCode 原色**（默认）——客户端同款纸墨配色、Public Sans + Paper Mono、双色板 `$` Logo、五段渐变条
   - **经典蓝**——HUD 早期的蓝灰外观
   - **终端**——freecode.sh 官网同款深色 + 青色强调、全等宽字体、大写页签
-- **不伪造数据**：引擎没有记录的缓存 Token 显示中性的「无缓存记录」而不是红色 0%；推理/缓存按引擎字段如实显示。
+- **不伪造数据**：推理、缓存读、缓存写直接取引擎字段，不估算；实测引擎当前对这三项均返回 0，所以缓存读/写为 0 时显示中性的「无缓存记录」而不是红色 0%，推理如实显示 0。
 - **只读、本机、可还原**：只向本机引擎发 GET，请求路径走主进程白名单；不访问外部服务、不发送遥测；`restore-hud.ps1` 一键回到安装前。
 
 ## 安装
@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1
 
 - 非官方注入式适配，FreeCode 自动更新后可能需要重新运行 `apply-hud.ps1`。
 - 默认风格的 Public Sans / Paper Mono 由客户端样式表提供，缺失时回退系统字体。
-- 实测当前引擎对所有会话写入的缓存字段均为 0，缓存读/写会如实显示 0。
+- 实测当前引擎对所有会话返回的推理（reasoning）与缓存读/写字段均为 0，界面如实显示 0（缓存为 0 时页头显示中性的「无缓存记录」）。
 
 完整说明见 README。本项目与 FreeCode 官方无关，按 MIT License 发布。
 ```
