@@ -1,6 +1,6 @@
 # 上传到新仓库的文案（待审阅）
 
-> 本文件只是文案草稿，供上传前检查。仓库目前**没有配置远程，也没有推送**；确认后再在 GitHub 新建仓库并添加远程。
+> 本文件是上传到新仓库时的文案底稿。仓库已创建并推送：<https://github.com/ZetaOvO/freecode-usage-hud>（公开）。ABOUT 描述与 Topics 已按第 2、3 节填写；Release 尚未发布，用第 5 节文案即可。
 
 ## 1. 仓库名
 
@@ -67,7 +67,7 @@ feat: FreeCode Usage HUD — read-only token usage overlay for FreeCode desktop
 需要 Windows 版 FreeCode（适配 0.1.0-rc.2038）和 Node.js（在 PATH 中）。
 
 ```powershell
-git clone <新仓库地址> freecode-usage-hud
+git clone https://github.com/ZetaOvO/freecode-usage-hud freecode-usage-hud
 cd freecode-usage-hud
 powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1
 ```
@@ -104,7 +104,7 @@ FreeCode Usage HUD v0.3.0 — 给 FreeCode 桌面端加一个 Token 用量悬浮
 · 只读本机引擎，不联网、不埋点，restore 脚本一键还原
 
 Windows + Node.js，apply-hud.ps1 安装后完全退出重启 FreeCode 即可。
-仓库：<新仓库地址>
+仓库：https://github.com/ZetaOvO/freecode-usage-hud
 ```
 
 ## 8. 上传前检查清单
