@@ -11,17 +11,43 @@
 | 本月 | 本月累计；额外显示每日用量热力图（近 16 周方格板）、本月每日活跃度柱状图与额度消耗 |
 | 全部时间 | 全部历史累计 |
 
-- 界面语言跟随客户端语言（中文优先，回退英文），明暗主题跟随本地窗口背景自动切换。
+- 界面语言跟随客户端语言（中文优先，回退英文）；默认采用 FreeCode 原色风格，明暗跟随本地窗口背景自动切换，也可在标题栏点击 `◐` 换成经典蓝或终端风格（见「HUD 风格」）。
 - 每 30 秒自动刷新；收起为胶囊时约 2 分钟刷新一次。首屏统计读取失败（例如客户端刚启动、引擎尚未就绪）时，会按 2s → 5s → 10s → 20s 自动重试，成功后清零。
 - 点击标题栏的 `↻` 可手动刷新，`—` 收起为胶囊；焦点在悬浮窗内时按 `Esc` 也可收起。
 - 模型名称显示为可读名称（如 `free` → `DeepSeek 4.1 Flash 12-14`，`muse-ember` → `Muse Ember 1.1`，`gpt-astra` → `GPT-6.3 Astra`，`ergo` → `Ergo`，`gemini-neon` → `Gemini Helium`），优先使用账号接口返回的 `funded.models[].label`；技术 id（如 `freecode/free`）作为副标题显示，`variant: "default"` 不追加到名称后。
+
+## HUD 风格
+
+悬浮窗外观与界面逻辑分离：所有风格都定义在 `hud\fcuh-themes.js` 的 `window.FCUH_THEMES` 里，只是 CSS 变量与 Logo 的数据，`fcuh-ui.js` 负责把变量内联到悬浮窗根节点。内置三种：
+
+| 风格 | id | 说明 |
+| --- | --- | --- |
+| FreeCode 原色（默认） | `freecode` | 取自 FreeCode 客户端界面令牌：纸白/墨色中性底、`Public Sans` 界面字体 + `Paper Mono` 数字字体、双色板 `$` Logo、面板顶部与当前页签的五段渐变条、Token 五色改用 Logo 色板；明暗跟随窗口 |
+| 经典蓝 | `classic` | HUD 早期的蓝/灰外观：蓝色强调、`▦` 图标、系统字体、Token 为蓝绿紫橙红；明暗跟随窗口 |
+| 终端 | `terminal` | 取自 freecode.sh 官网：`#0f1315` 深色底 + `#00afdd` 青色强调、全 `Paper Mono`、大写页签、七段弧光渐变、较小的圆角；始终为深色 |
+
+- **切换**：点击标题栏的 `◐` 在页签上方展开风格面板，点选即生效并写入 `localStorage`（键 `freecode-usage-hud:v1` 的 `style` 字段），下次打开保持。焦点在悬浮窗内时按 `Esc` 先关闭风格面板，再按一次收起为胶囊。
+- **修改 / 新增风格**：编辑 `hud\fcuh-themes.js`（每个风格是 `{ id, name: { zh, en }, mode, logo, glyph, swatch, vars }` 对象，文件顶部有字段注释），然后重新运行 `apply-hud.ps1` 并完全重启客户端。`fcuh-themes.js` 缺失或 `window.FCUH_THEMES` 为空时，界面回退到样式表默认值（即经典蓝外观）并隐藏 `◐` 按钮；`localStorage` 里保存了不存在的风格 id 时同样回退到列表中的第一个风格。
+- `mode`：`auto` 跟随本地窗口明暗，`light` / `dark` 固定。`logo`：`plates` 用 `swatch` 生成双色板 Logo，`glyph` 显示 `glyph` 里的单个字符。`swatch` 至少 2 个颜色，用作风格面板的渐变色块（`plates` 时也是 Logo 渐变色）。
+- `vars` 分 `base`（两种明暗都生效）、`light`、`dark`（覆盖 `base`），键必须是 `--` 开头的 CSS 自定义属性，值不能含 `; < > "`。支持的全部变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `--bg` `--bg-soft` `--bg-hover` `--fg` `--fg-2` `--muted` `--faint` `--line` `--track` | 面板、卡片、悬停、各级文字、分隔线与进度条底色 |
+| `--accent` `--ok` `--warn` `--low` `--shadow` | 强调色、正常/警告/严重状态色、阴影 |
+| `--grad` `--stripe-h` `--tab-ink` `--tab-inset` `--spark` | 面板顶部渐变条、其高度、当前页签下划线（不设则为 `--accent` 实线）与其左右内缩、胶囊圆点 |
+| `--heat` | 热力图已用格子的底色（不设则同 `--accent`），透明度分档由界面计算 |
+| `--logo-bg` `--logo-fg` | 字符 Logo 的底色与字色（`plates` 的渐变取自 `swatch`） |
+| `--font-ui` `--font-num` | 界面字体、大数字字体（默认继承） |
+| `--r-panel` `--r-card` `--r-card-sm` `--r-ctl` `--r-cell` `--r-pill` `--r-bar` | 面板、卡片、小卡片、按钮/选择框、热力图格子、胶囊、进度条的圆角 |
+| `--c-input` `--c-output` `--c-reasoning` `--c-cread` `--c-cwrite` | Token 构成色（输入 / 输出 / 推理 / 缓存读 / 缓存写） |
 
 ## 为什么是注入式适配
 
 FreeCode 目前的插件体系只支持 Agent Plugins（skills + MCP servers），**没有 OpenCode Desktop V2 的 Rune GUI 插件接口**，不能直接安装 `plugin.toml` + 进程内 Rune 组件。因此本项目沿用汉化包 `freecode-zh-cn` 的思路，对已安装的客户端做可还原的注入：
 
 1. `patch-usage-hud.cjs` 在 `resources\app\desktop\main.cjs` 中注册只读 IPC `local:usage-hud` 与 `local:usage-hud-account`，在 `preload.cjs` 中暴露 `window.localFreecode.usageHud({ path })` 与 `window.localFreecode.usageHudAccount()`。后者在已登录账号的上下文中调用客户端自己的 `runtime.accountUsage()` 与 `runtime.fundedPickerModels()`，返回 FreeCode 账号用量（每日已用比例、重置时间、累计消息/Token）与可用模型目录（促销额度、Ergo 额度）；未登录时返回错误码而不是抛出。
-2. `apply-hud.ps1` 把 `hud\fcuh-core.js`、`hud\fcuh-ui.js` 复制到 `dist\hud\`，并在 `dist\local.html` 的 `</body>` 前注入两个 `<script>` 标签（满足页面 CSP 的 `script-src 'self'`）。
+2. `apply-hud.ps1` 把 `hud\fcuh-themes.js`、`hud\fcuh-core.js`、`hud\fcuh-ui.js` 复制到 `dist\hud\`，并在 `dist\local.html` 的 `</body>` 前按此顺序注入三个 `<script>` 标签（满足页面 CSP 的 `script-src 'self'`）。
 3. 悬浮窗通过 IPC 让主进程用已有的 `runtime.api('GET', path)` 读取本机引擎，不直接访问网络或引擎端口。
 
 主进程只放行以下只读路径，其他路径一律拒绝：
@@ -68,7 +94,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 ## 数据、隐私与诊断日志
 
 - **只读本机引擎**：HUD 只发送 `GET` 请求，不修改会话、提示词、模型或任何配置。
-- **不访问外部服务**：`fcuh-core.js` / `fcuh-ui.js` 不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
+- **不访问外部服务**：`hud\` 下的脚本（含只存样式数据的 `fcuh-themes.js`）都不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
 - **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径（会话 id 只记录 `[ses|local|msg|other]` 类型）、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；还会记录统计接口的 `tokens`/`models[0]`/`range` 摘要、消息首页的顶层键与 `info`/`data` 子键名、消息首页中第一条 assistant 消息 `tokens` 的数值摘要（仅 input/output/reasoning/cache.read/cache.write 数值）、账号桥接返回的形状。失败时可能附带最多 240 字符的引擎错误响应片段。不记录会话标题、正文或消息内容。可随时删除该文件，不影响使用。
 
 ## 数据口径
@@ -88,17 +114,19 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 - 引擎没有记录推理或缓存 Token 的会话会如实显示 0，而不是按估算填充。实测本机 FreeCode 引擎（`opencode.db` 与 `/api/experimental/session/stats`）对所有会话写入的 `tokens.cache.read` / `tokens.cache.write` 均为 0，因此缓存读/写显示为 0、页头显示「无缓存记录」；这是引擎侧的数据，不是悬浮窗漏读。引擎开始记录后无需改动即可显示真实数值。
 - 每日用量热力图需要为近 16 周（112 天，多数为空日）各发一次只读统计请求，首次打开本月页时会有短暂的「正在读取…」；读取失败的日子在悬停提示与标题合计中按 0 计入，并在图下方提示失败天数。
 - 「本日 / 本月」按 UTC+08:00（`Asia/Shanghai`）划分，与参考插件保持一致，不随系统时区变化。
+- 默认风格的 `Public Sans` / `Paper Mono` 字体由 FreeCode 客户端自身样式表全局注册（悬浮窗读取宿主页面的字体），在脱离客户端的测试页或客户端更换字体名时会回退到系统字体，不影响功能。风格只作用于悬浮窗自身，不改动客户端界面。
 - 界面渲染与交互已在静态测试页中用虚构数据验证；实际引擎字段的首次端到端验证需要重启 FreeCode 后查看。若页签提示读取失败，请把 `%TEMP%\freecode-usage-hud.log` 的内容反馈出来以便修正字段映射。
 
 ## 文件说明
 
 | 文件 | 说明 |
 | --- | --- |
-| `apply-hud.ps1` | 复制 HUD 脚本到 `dist\hud\`，并调用 `patch-usage-hud.cjs` 注入 |
+| `apply-hud.ps1` | 复制 HUD 脚本（themes / core / ui）到 `dist\hud\`，并调用 `patch-usage-hud.cjs` 注入 |
 | `restore-hud.ps1` | 移除受管代码块、`dist\hud\` 与 `.hud-backup\` 备份目录 |
 | `patch-usage-hud.cjs` | 注入 / 还原 `main.cjs`、`preload.cjs`、`local.html`；支持 `--restore` 与幂等重打 |
+| `hud\fcuh-themes.js` | HUD 风格注册表（FreeCode 原色 / 经典蓝 / 终端）：CSS 变量、字体、圆角、Logo 类型与色板，纯数据；最先加载 |
 | `hud\fcuh-core.js` | 数据归一化、会话消息聚合、模型名映射、额度归一化、格式化、UTC+08:00 日期计算与中英文文案 |
-| `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）与 IPC 调用 |
+| `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）、风格应用与选择器、IPC 调用 |
 
 `patch-usage-hud.cjs` 首次注入前会把原文件备份到 `desktop\.hud-backup\` 和 `dist\.hud-backup\`；还原以 `freecode-usage-hud:start/end` 标记为准，因此不依赖备份文件是否过期。
 

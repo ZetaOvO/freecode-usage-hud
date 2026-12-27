@@ -3,7 +3,7 @@
 
 // FreeCode Usage HUD — patch/restore script.
 // Injects a small, read-only IPC bridge into FreeCode's desktop main/preload
-// and loads the HUD scripts from dist/local.html. Fully reversible via --restore.
+// and loads the HUD scripts (themes, core, UI) from dist/local.html. Fully reversible via --restore.
 
 const fs = require("fs");
 const path = require("path");
@@ -192,6 +192,7 @@ const PRELOAD_BLOCK = [
 ];
 
 const HTML_BLOCK = [
+  '      <script src="./hud/fcuh-themes.js"></script>',
   '      <script src="./hud/fcuh-core.js"></script>',
   '      <script src="./hud/fcuh-ui.js"></script>'
 ];

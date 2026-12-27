@@ -10,7 +10,7 @@ $patcher = Join-Path $scriptDir "patch-usage-hud.cjs"
 $appDir = Join-Path $InstallDir "resources\app"
 $distDir = Join-Path $appDir "dist"
 $hudTargetDir = Join-Path $distDir "hud"
-$hudFiles = @("fcuh-core.js", "fcuh-ui.js")
+$hudFiles = @("fcuh-themes.js", "fcuh-core.js", "fcuh-ui.js")
 
 if (-not (Test-Path $distDir)) {
   throw "未找到 FreeCode 资源目录: $distDir。请确认安装路径，或用 -InstallDir 指定。"
@@ -32,7 +32,7 @@ New-Item -ItemType Directory -Force -Path $hudTargetDir | Out-Null
 foreach ($name in $hudFiles) {
   Copy-Item -Path (Join-Path $hudSourceDir $name) -Destination (Join-Path $hudTargetDir $name) -Force
 }
-Write-Host "[复制] hud\fcuh-core.js, hud\fcuh-ui.js -> dist\hud\" -ForegroundColor Green
+Write-Host "[复制] hud\fcuh-themes.js, hud\fcuh-core.js, hud\fcuh-ui.js -> dist\hud\" -ForegroundColor Green
 
 & node $patcher $InstallDir
 if ($LASTEXITCODE -ne 0) {
