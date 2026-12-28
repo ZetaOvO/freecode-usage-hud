@@ -22,7 +22,7 @@
 
 下面默认显示白底浅色主题；GitHub 处于深色模式时会自动换成对应的深色主题截图。英文界面见 [README.en.md](README.en.md)。
 
-**关于截图。** 截图由本仓库真实的 `hud\fcuh-ui.js` 在静态测试页中渲染后裁剪得到（透明背景，2 倍像素密度），测试页使用虚构的演示会话与统计数据；其中的会话标题、模型用量和所有数字均为虚构演示数据，不是本机真实会话的截屏。截图对应的客户端文件结构为 `0.1.0-rc.2038`。
+**关于截图。** 截图由本仓库真实的 `hud\fcuh-ui.js` 在静态测试页中渲染后裁剪得到（透明背景，2 倍像素密度），测试页使用虚构的演示会话与统计数据；其中的会话标题、模型用量和所有数字均为虚构演示数据，不是本机真实会话的截屏。截图对应的客户端文件结构为 `0.1.0-rc.2043`。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/styles.png">
@@ -110,9 +110,10 @@
 
 FreeCode 目前的插件体系只支持 Agent Plugins（skills + MCP servers），**没有 OpenCode Desktop V2 的 Rune GUI 插件接口**，不能直接安装 `plugin.toml` + 进程内 Rune 组件。因此本项目沿用汉化包 `freecode-zh-cn` 的思路，对已安装的客户端做可还原的注入：
 
-1. `patch-usage-hud.cjs` 在 `resources\app\desktop\main.cjs` 中注册只读 IPC `local:usage-hud` 与 `local:usage-hud-account`，在 `preload.cjs` 中暴露 `window.localFreecode.usageHud({ path })` 与 `window.localFreecode.usageHudAccount()`。后者在已登录账号的上下文中调用客户端自己的 `runtime.accountUsage()` 与 `runtime.fundedPickerModels()`，返回 FreeCode 账号用量（每日已用比例、重置时间、累计消息/Token）与可用模型目录（促销额度、Ergo 额度）；未登录时返回错误码而不是抛出。
-2. `apply-hud.ps1` 把 `hud\fcuh-themes.js`、`hud\fcuh-core.js`、`hud\fcuh-ui.js` 复制到 `dist\hud\`，并在 `dist\local.html` 的 `</body>` 前按此顺序注入三个 `<script>` 标签（满足页面 CSP 的 `script-src 'self'`）。
-3. 悬浮窗通过 IPC 让主进程用已有的 `runtime.api('GET', path)` 读取本机引擎，不直接访问网络或引擎端口。
+1. 从 `0.1.0-rc.2043` 起，客户端把 `desktop\main.cjs`、`desktop\preload.cjs`、`dist\*.html` 等打包进 `resources\app.asar`，`freecode.exe` 还内嵌了该归档头部 JSON 的 SHA-256 供启动时做完整性校验。`client-store.cjs` 同时处理两种布局：旧版直接读写 `resources\app\` 目录；新版在内存中重建 `app.asar`（按原文件头顺序重排数据、重算每个文件的 SHA-256 与 4MB 分块校验），把 `freecode.exe` 里内嵌的 64 位十六进制校验值原位替换为新文件头的哈希，再原子替换 `app.asar`。首次修改前会把原始 `app.asar`（或旧版 `resources\app\` 目录）备份到 `resources\fc-patch-backup\`。
+2. `patch-usage-hud.cjs` 在 `desktop/main.cjs` 中注册只读 IPC `local:usage-hud` 与 `local:usage-hud-account`，在 `desktop/preload.cjs` 中暴露 `window.localFreecode.usageHud({ path })` 与 `window.localFreecode.usageHudAccount()`。后者在已登录账号的上下文中调用客户端自己的 `runtime.accountUsage()` 与 `runtime.fundedPickerModels()`，返回 FreeCode 账号用量（每日已用比例、重置时间、累计消息/Token）与可用模型目录（促销额度、Ergo 额度）；未登录时返回错误码而不是抛出。
+3. `apply-hud.ps1` 调用 `patch-usage-hud.cjs`，把 `hud\fcuh-themes.js`、`hud\fcuh-core.js`、`hud\fcuh-ui.js` 写入 `dist\hud\`，并在 `dist\local.html` 的 `</body>` 前按此顺序注入三个 `<script>` 标签（满足页面 CSP 的 `script-src 'self'`）。
+4. 悬浮窗通过 IPC 让主进程用已有的 `runtime.api('GET', path)` 读取本机引擎，不直接访问网络或引擎端口。
 
 主进程只放行以下只读路径，其他路径一律拒绝：
 
@@ -125,7 +126,7 @@ OpenCode Go / Console 的订阅额度接口（`/api/experimental/usage/limits`�
 
 - Windows 版 FreeCode 桌面客户端，默认安装路径 `%LOCALAPPDATA%\Programs\freecode`。
 - Node.js（与汉化包相同，补丁脚本需要 `node` 在 `PATH` 中）。
-- 当前适配对应 `0.1.0-rc.2038` 的客户端文件结构。客户端升级后如果注入锚点变化，脚本会报错停止，不会写入半成品。
+- 当前适配 `0.1.0-rc.2043`（`app.asar` 打包 + `freecode.exe` 内嵌完整性校验）以及更早的 `resources\app` 解包版客户端。注入锚点同时识别压缩版和旧版可读版 `main.cjs`；客户端升级后如果注入锚点变化，脚本会报错停止，不会写入半成品。升级客户端后重新运行 `apply-hud.ps1` 即可恢复 HUD。
 
 ## 安装与卸载
 
@@ -139,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1
 powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1
 ```
 
-安装完成后需**完全退出 FreeCode（包括托盘/后台进程）再重新启动**，悬浮窗才会出现。脚本会处理重复运行；更新版本后重新执行 `apply-hud.ps1` 即可替换受管代码块。
+运行脚本前请**完全退出 FreeCode（包括托盘图标和后台进程）**：新版客户端运行时会锁定 `freecode.exe`，脚本会提示“无法写入 freecode.exe …”并干净退出，不会改动任何文件。安装完成后重新启动 FreeCode，悬浮窗才会出现。脚本会处理重复运行（已是最新时不会改动客户端文件）；更新版本后重新执行 `apply-hud.ps1` 即可替换受管代码块、重建 `app.asar` 并同步校验值。
 
 客户端不在默认位置时，用 `-InstallDir` 指定：
 
@@ -150,10 +151,10 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 ## 与汉化包一起使用
 
-- 推荐顺序：**先运行汉化包的 `apply-zh.ps1`，再运行 `apply-hud.ps1`**。
-- 汉化包的 `apply-zh.ps1` 可以重复运行；它不会移除 HUD 注入块。
-- 汉化包的 `restore-en.ps1` 会用原始备份覆盖 `local.html` 和 `main.cjs`，HUD 的注入也会一并被覆盖掉（不会留下坏掉的脚本引用）。恢复英文后如果仍想要 HUD，重新运行一次 `apply-hud.ps1` 即可。
-- 只卸载 HUD 请用 `restore-hud.ps1`，它只移除 HUD 的受管代码块、脚本文件和备份目录，不触碰汉化内容。
+- 推荐顺序：**先运行汉化包的 `apply-zh.ps1`，再运行 `apply-hud.ps1`**。两者都要求先完全退出客户端，并共用 `resources\fc-patch-backup\` 里的原始备份。
+- 汉化包的 `apply-zh.ps1` 可以重复运行；它不会移除 HUD 注入块，也会保留 `dist\hud\` 下的 HUD 脚本。
+- 汉化包的 `restore-en.ps1` 会按备份把 `app.asar`（或旧版 `resources\app\`）整体还原为原始版本，HUD 的注入也会一并被还原掉（不会留下坏掉的脚本引用）。恢复英文后如果仍想要 HUD，重新运行一次 `apply-hud.ps1` 即可。
+- 只卸载 HUD 请用 `restore-hud.ps1`，它只移除 HUD 的受管代码块和 `dist\hud\` 脚本文件，不触碰汉化内容（`app.asar` 仍会重建并同步校验值）。
 
 ## 数据、隐私与诊断日志
 
@@ -170,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 ## 已知限制
 
-- 本项目是**非官方注入式适配**，不是 FreeCode 官方插件；FreeCode 自动更新可能覆盖 `resources\app` 下的文件，更新后需要重新运行 `apply-hud.ps1`。
+- 本项目是**非官方注入式适配**，不是 FreeCode 官方插件；FreeCode 自动更新会整体替换 `resources\app.asar` 和 `freecode.exe`，更新后汉化与 HUD 都会失效，需要在完全退出客户端后重新运行 `apply-zh.ps1` 与 `apply-hud.ps1`。版本号或 build 变化后旧备份会自动作废，并在下次注入时重新生成。
 - FreeCode 没有向渲染层暴露可靠的「当前打开的会话」状态，因此「当前会话」按以下顺序推断：`runningChats()` 中正在运行的会话 → `/api/session/active` → 最近活跃的会话。推断不符合预期时，用页签下方的下拉框手动切换；手动选择会在自动刷新后保留。
 - 会话列表合并自 `recent()` 的项目/聊天摘要与引擎 `/api/session` 列表；由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。`/api/session/{id}` 目前只用于补充标题/Agent/时间（引擎可能返回空的 `data`），标题缺失时回退到会话列表中的标题。
 - 当前会话最多读取 40 页消息（8000 条），超出或中途某页失败时会在会话页提示「部分消息未能读取，当前显示的是已读取部分」。
@@ -185,14 +186,15 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 | 文件 | 说明 |
 | --- | --- |
-| `apply-hud.ps1` | 复制 HUD 脚本（themes / core / ui）到 `dist\hud\`，并调用 `patch-usage-hud.cjs` 注入 |
-| `restore-hud.ps1` | 移除受管代码块、`dist\hud\` 与 `.hud-backup\` 备份目录 |
-| `patch-usage-hud.cjs` | 注入 / 还原 `main.cjs`、`preload.cjs`、`local.html`；支持 `--restore` 与幂等重打 |
+| `apply-hud.ps1` | 调用 `patch-usage-hud.cjs`：把 HUD 脚本（themes / core / ui）写入 `dist\hud\` 并注入 `main.cjs`、`preload.cjs`、`local.html` |
+| `restore-hud.ps1` | 调用 `patch-usage-hud.cjs --restore`：移除受管代码块与 `dist\hud\` 脚本文件 |
+| `patch-usage-hud.cjs` | 定位注入锚点、渲染受管代码块并注入 / 还原 `main.cjs`、`preload.cjs`、`local.html`；支持 `--restore` 与幂等重打；兼容压缩版与旧版可读版 `main.cjs` |
+| `client-store.cjs` | 客户端读写层：识别 `resources\app.asar` / `resources\app` 两种布局，重建归档、同步 `freecode.exe` 完整性校验值、维护原始备份 |
 | `hud\fcuh-themes.js` | HUD 风格注册表（FreeCode 原色 / 经典蓝 / 终端）：CSS 变量、字体、圆角、Logo 类型与色板，纯数据；最先加载 |
 | `hud\fcuh-core.js` | 数据归一化、会话消息聚合、模型名映射、额度归一化、格式化、UTC+08:00 日期计算与中英文文案 |
 | `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）、风格应用与选择器、IPC 调用 |
 
-`patch-usage-hud.cjs` 首次注入前会把原文件备份到 `desktop\.hud-backup\` 和 `dist\.hud-backup\`；还原以 `freecode-usage-hud:start/end` 标记为准，因此不依赖备份文件是否过期。
+`client-store.cjs` 在首次修改前会把原始客户端文件备份到 `resources\fc-patch-backup\`（新版为 `app.asar` + `meta.json`，记录版本号、build 与原始校验值；旧版为 `app\` 目录），备份只在版本号与 build 都与当前客户端一致时才会复用或用于还原。HUD 的还原以 `freecode-usage-hud:start/end` 标记为准，因此不依赖备份文件是否过期。
 
 ## 致谢与许可
 

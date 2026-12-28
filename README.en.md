@@ -22,7 +22,7 @@ The HUD sits in the bottom-right corner of the local window; it can be dragged a
 
 Light-theme images are the default below; in GitHub dark mode the matching dark-theme images appear automatically. The Chinese README shows the Chinese interface: [README.md](README.md).
 
-**About the screenshots.** Every image was rendered by this repository's real `hud\fcuh-ui.js` in a static test page and then cropped (transparent background, 2× pixel density). The test page uses fictional demo sessions and statistics: the session titles, model usage and all numbers were invented for the demo, and none is a capture of a real session on a machine. The screenshots match the client file layout of `0.1.0-rc.2038`.
+**About the screenshots.** Every image was rendered by this repository's real `hud\fcuh-ui.js` in a static test page and then cropped (transparent background, 2× pixel density). The test page uses fictional demo sessions and statistics: the session titles, model usage and all numbers were invented for the demo, and none is a capture of a real session on a machine. The screenshots match the client file layout of `0.1.0-rc.2043`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/styles.png">
@@ -110,9 +110,10 @@ The HUD's look is kept apart from its interface logic: every style is defined in
 
 FreeCode's current plugin system only supports Agent Plugins (skills + MCP servers) and has **no Rune GUI plugin interface like OpenCode Desktop V2**, so `plugin.toml` + in-process Rune components cannot be installed directly. This project therefore follows the approach of the Chinese localisation pack `freecode-zh-cn` and injects into the installed client in a reversible way:
 
-1. `patch-usage-hud.cjs` registers the read-only IPC channels `local:usage-hud` and `local:usage-hud-account` in `resources\app\desktop\main.cjs`, and exposes `window.localFreecode.usageHud({ path })` and `window.localFreecode.usageHudAccount()` in `preload.cjs`. The latter calls the client's own `runtime.accountUsage()` and `runtime.fundedPickerModels()` in the context of the signed-in account and returns FreeCode account usage (daily used ratio, reset time, cumulative messages / tokens) and the available model catalogue (promotional allowance, Ergo allowance); when not signed in it returns an error code instead of throwing.
-2. `apply-hud.ps1` copies `hud\fcuh-themes.js`, `hud\fcuh-core.js` and `hud\fcuh-ui.js` into `dist\hud\` and injects three `<script>` tags in that order before `</body>` in `dist\local.html` (satisfying the page CSP `script-src 'self'`).
-3. The HUD uses IPC to have the main process read the local engine through the existing `runtime.api('GET', path)`; it never touches the network or the engine port directly.
+1. Since `0.1.0-rc.2043` the client bundles `desktop\main.cjs`, `desktop\preload.cjs`, `dist\*.html` and the rest into `resources\app.asar`, and `freecode.exe` embeds the SHA-256 of the archive's header JSON for its startup integrity check. `client-store.cjs` handles both layouts: older clients are edited directly under `resources\app\`; for the new layout it rebuilds `app.asar` in memory (laying the data out in header order and recomputing each file's SHA-256 and 4 MB block hashes), replaces the embedded 64-hex integrity value inside `freecode.exe` with the hash of the new header, and then atomically swaps in the new archive. Before the first change the pristine `app.asar` (or the old `resources\app` folder) is backed up to `resources\fc-patch-backup\`.
+2. `patch-usage-hud.cjs` registers the read-only IPC channels `local:usage-hud` and `local:usage-hud-account` in `desktop/main.cjs`, and exposes `window.localFreecode.usageHud({ path })` and `window.localFreecode.usageHudAccount()` in `desktop/preload.cjs`. The latter calls the client's own `runtime.accountUsage()` and `runtime.fundedPickerModels()` in the context of the signed-in account and returns FreeCode account usage (daily used ratio, reset time, cumulative messages / tokens) and the available model catalogue (promotional allowance, Ergo allowance); when not signed in it returns an error code instead of throwing.
+3. `apply-hud.ps1` calls `patch-usage-hud.cjs`, which writes `hud\fcuh-themes.js`, `hud\fcuh-core.js` and `hud\fcuh-ui.js` into `dist\hud\` and injects three `<script>` tags in that order before `</body>` in `dist\local.html` (satisfying the page CSP `script-src 'self'`).
+4. The HUD uses IPC to have the main process read the local engine through the existing `runtime.api('GET', path)`; it never touches the network or the engine port directly.
 
 The main process only allows the following read-only paths and rejects all others:
 
@@ -125,7 +126,7 @@ The OpenCode Go / Console subscription quota endpoints (`/api/experimental/usage
 
 - The Windows FreeCode desktop client, default install path `%LOCALAPPDATA%\Programs\freecode`.
 - Node.js (as with the localisation pack, the patch script needs `node` on `PATH`).
-- This adaptation targets the client file layout of `0.1.0-rc.2038`. If a client update moves the injection anchors, the script stops with an error instead of writing a half-applied patch.
+- This adaptation targets `0.1.0-rc.2043` (packed `app.asar` plus the integrity value embedded in `freecode.exe`) as well as older clients with an unpacked `resources\app` folder. The injection anchors recognise both the minified and the older readable `main.cjs`. If a client update moves the anchors, the script stops with an error instead of writing a half-applied patch; after a client update, run `apply-hud.ps1` again to restore the HUD.
 
 ## Install and uninstall
 
@@ -139,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\apply-hud.ps1
 powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1
 ```
 
-After installing, **quit FreeCode completely (including the tray / background process) and start it again**; the HUD appears then. The scripts can be run repeatedly; after updating, run `apply-hud.ps1` again to replace the managed block.
+**Quit FreeCode completely (including the tray icon and background processes) before running the scripts**: the running client keeps `freecode.exe` locked, so the script stops with a "cannot write freecode.exe …" message without changing any file. After installing, start FreeCode again; the HUD appears then. The scripts can be run repeatedly (when everything is already up to date no client file is touched); after updating, run `apply-hud.ps1` again to replace the managed block, rebuild `app.asar` and resync the integrity value.
 
 If the client is not in the default location, pass `-InstallDir`:
 
@@ -150,10 +151,10 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 ## Using it with the localisation pack
 
-- Recommended order: **run the localisation pack's `apply-zh.ps1` first, then `apply-hud.ps1`**.
-- The localisation pack's `apply-zh.ps1` can be run repeatedly; it does not remove the HUD injection.
-- The localisation pack's `restore-en.ps1` overwrites `local.html` and `main.cjs` from its original backups, which also removes the HUD injection (without leaving broken script references). If you still want the HUD after restoring English, run `apply-hud.ps1` once more.
-- To uninstall only the HUD use `restore-hud.ps1`: it removes just the HUD's managed block, script files and backup folder and leaves the localisation untouched.
+- Recommended order: **run the localisation pack's `apply-zh.ps1` first, then `apply-hud.ps1`**. Both require the client to be fully quit and share the pristine backup in `resources\fc-patch-backup\`.
+- The localisation pack's `apply-zh.ps1` can be run repeatedly; it does not remove the HUD injection and keeps the `dist\hud\` files.
+- The localisation pack's `restore-en.ps1` restores `app.asar` (or the old `resources\app\` folder) as a whole from the backup, which also removes the HUD injection. If you still want the HUD after restoring English, run `apply-hud.ps1` once more.
+- To uninstall only the HUD use `restore-hud.ps1`: it removes just the HUD's managed block and the `dist\hud\` script files and leaves the localisation untouched (`app.asar` is still rebuilt and the integrity value resynced).
 
 ## Data, privacy and diagnostic log
 
@@ -170,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 ## Known limitations
 
-- This project is an **unofficial injected adaptation**, not an official FreeCode plugin; FreeCode auto-updates may overwrite files under `resources\app`, and `apply-hud.ps1` has to be run again after an update.
+- This project is an **unofficial injected adaptation**, not an official FreeCode plugin; a FreeCode auto-update replaces `resources\app.asar` and `freecode.exe` as a whole, so both the localisation and the HUD stop working until `apply-zh.ps1` and `apply-hud.ps1` are run again (with the client fully quit). A stale backup is ignored once the version/build no longer matches and is refreshed on the next patch run.
 - FreeCode does not expose a reliable "currently open session" to the renderer, so the current session is inferred in this order: the running session in `runningChats()` → `/api/session/active` → the most recently active session. If the inference is wrong, pick a session with the drop-down below the tabs; a manual choice survives automatic refreshes.
 - The session list merges the project/chat summaries from `recent()` with the engine's `/api/session` list; sessions run by an external Harness may have unreadable engine messages, in which case a notice is shown. `/api/session/{id}` is only used to fill in title/agent/time (the engine may return an empty `data`); a missing title falls back to the title in the session list.
 - The current session reads at most 40 pages of messages (8000 messages); beyond that, or if a page fails midway, the session tab notes "Some messages couldn't be read; showing what was loaded."
@@ -185,14 +186,15 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 | File | Purpose |
 | --- | --- |
-| `apply-hud.ps1` | Copies the HUD scripts (themes / core / ui) to `dist\hud\` and calls `patch-usage-hud.cjs` to inject them |
-| `restore-hud.ps1` | Removes the managed block, `dist\hud\` and the `.hud-backup\` backup folder |
-| `patch-usage-hud.cjs` | Injects / restores `main.cjs`, `preload.cjs` and `local.html`; supports `--restore` and idempotent re-patching |
+| `apply-hud.ps1` | Calls `patch-usage-hud.cjs`: writes the HUD scripts (themes / core / ui) to `dist\hud\` and injects `main.cjs`, `preload.cjs` and `local.html` |
+| `restore-hud.ps1` | Calls `patch-usage-hud.cjs --restore`: removes the managed block and the `dist\hud\` script files |
+| `patch-usage-hud.cjs` | Finds the injection anchors, renders the managed block and injects / restores `main.cjs`, `preload.cjs` and `local.html`; supports `--restore` and idempotent re-patching; handles both minified and older readable `main.cjs` |
+| `client-store.cjs` | Client read/write layer: detects the `resources\app.asar` / `resources\app` layouts, rebuilds the archive, resyncs the integrity value in `freecode.exe` and maintains the pristine backup |
 | `hud\fcuh-themes.js` | HUD style registry (FreeCode original / Classic blue / Terminal): CSS variables, fonts, radii, logo type and palette, pure data; loaded first |
 | `hud\fcuh-core.js` | Data normalisation, session message aggregation, model name mapping, allowance normalisation, formatting, UTC+08:00 date maths and Chinese/English messages |
 | `hud\fcuh-ui.js` | HUD interface (Shadow DOM isolating host styles), style application and picker, IPC calls |
 
-Before the first injection `patch-usage-hud.cjs` backs up the original files to `desktop\.hud-backup\` and `dist\.hud-backup\`; restoration goes by the `freecode-usage-hud:start/end` markers, so it does not depend on whether the backup files are stale.
+Before the first change `client-store.cjs` backs up the pristine client files to `resources\fc-patch-backup\` (for the new layout an `app.asar` plus a `meta.json` with the version, build and original integrity value; for the old layout the `app\` folder). The backup is only reused or restored when both the version and the build match the installed client. HUD restoration goes by the `freecode-usage-hud:start/end` markers, so it does not depend on whether the backup files are stale.
 
 ## Credits and license
 

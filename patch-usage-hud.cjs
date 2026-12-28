@@ -4,9 +4,16 @@
 // FreeCode Usage HUD — patch/restore script.
 // Injects a small, read-only IPC bridge into FreeCode's desktop main/preload
 // and loads the HUD scripts (themes, core, UI) from dist/local.html. Fully reversible via --restore.
+//
+// Works with both client layouts:
+//   - resources/app.asar  (client 0.1.0-rc.2043+, the archive is rebuilt and the
+//     ASAR header hash embedded in freecode.exe is updated at the same time)
+//   - resources/app       (older unpacked clients)
+// client-store.cjs does the archive work; this file only knows about anchors and blocks.
 
 const fs = require("fs");
 const path = require("path");
+const { openStore } = require("./client-store.cjs");
 
 const MARK_START = "freecode-usage-hud:start";
 const MARK_END = "freecode-usage-hud:end";
@@ -14,33 +21,47 @@ const MARK_END = "freecode-usage-hud:end";
 const args = process.argv.slice(2);
 const restore = args.includes("--restore");
 const installDir = args.find(a => !a.startsWith("--")) || path.join(process.env.LOCALAPPDATA || "", "Programs", "freecode");
+const scriptDir = __dirname;
+const HUD_FILES = ["fcuh-themes.js", "fcuh-core.js", "fcuh-ui.js"];
 
-const appDir = path.join(installDir, "resources", "app");
-const desktopDir = path.join(appDir, "desktop");
-const distDir = path.join(appDir, "dist");
-
-const targets = {
-  main: {
-    file: path.join(desktopDir, "main.cjs"),
-    backup: path.join(desktopDir, ".hud-backup", "main.cjs"),
-    html: false
+// Injection anchors inside desktop/main.cjs. Each entry matches one build style and
+// captures the minified/local names of the IPC handler registrar, the runtime and the
+// signed-in account wrapper, so the injected handlers keep working across rebuilds.
+const MAIN_ANCHORS = [
+  {
+    label: "minified",
+    // h("usage",e=>S(t=>r.accountUsage(t.id,e===!0)))
+    re: /(\w+)\("usage",(\w+)=>(\w+)\((\w+)=>(\w+)\.accountUsage\(\4\.id,\2===!0\)\)\)/g,
+    capture: m => ({ anchor: m[0], handle: m[1], account: m[3], runtime: m[5] })
   },
-  preload: {
-    file: path.join(desktopDir, "preload.cjs"),
-    backup: path.join(desktopDir, ".hud-backup", "preload.cjs"),
-    html: false
-  },
-  html: {
-    file: path.join(distDir, "local.html"),
-    backup: path.join(distDir, ".hud-backup", "local.html"),
-    html: true
+  {
+    label: "readable",
+    re: /^[ \t]*handle\('usage', todayOnly => accountData\(user => runtime\.accountUsage\(user\.id, todayOnly === true\)\)\)/gm,
+    capture: m => ({ anchor: m[0], handle: "handle", account: "accountData", runtime: "runtime" })
   }
-};
+];
 
-const MAIN_ANCHOR = "    handle('usage', todayOnly => accountData(user => runtime.accountUsage(user.id, todayOnly === true)))";
-const PRELOAD_ANCHOR = "  usage: todayOnly => ipcRenderer.invoke('local:usage', todayOnly === true),";
+// Injection anchors inside desktop/preload.cjs, exposing usageHud / usageHudAccount on window.localFreecode.
+const PRELOAD_ANCHORS = [
+  {
+    label: "minified",
+    // usage:e=>n.invoke("local:usage",e===!0),
+    re: /usage:(\w+)=>(\w+)\.invoke\("local:usage",\1===!0\),/g,
+    capture: m => ({ anchor: m[0], request: m[1], invoke: m[2] })
+  },
+  {
+    label: "readable",
+    re: /^[ \t]*usage: todayOnly => ipcRenderer\.invoke\('local:usage', todayOnly === true\),/gm,
+    capture: m => ({ anchor: m[0], request: "todayOnly", invoke: "ipcRenderer" })
+  }
+];
 
-// Snippets are stored as line arrays so the injected code stays easy to read here.
+const HTML_BLOCK = [
+  '      <script src="./hud/fcuh-themes.js"></script>',
+  '      <script src="./hud/fcuh-core.js"></script>',
+  '      <script src="./hud/fcuh-ui.js"></script>'
+];
+
 const MAIN_BLOCK = [
   "    const usageHudShape = (value, depth = 2) => {",
   "      if (value === null || value === undefined) return String(value)",
@@ -186,17 +207,6 @@ const MAIN_BLOCK = [
   "    })"
 ];
 
-const PRELOAD_BLOCK = [
-  "  usageHud: request => ipcRenderer.invoke('local:usage-hud', request),",
-  "  usageHudAccount: () => ipcRenderer.invoke('local:usage-hud-account'),"
-];
-
-const HTML_BLOCK = [
-  '      <script src="./hud/fcuh-themes.js"></script>',
-  '      <script src="./hud/fcuh-core.js"></script>',
-  '      <script src="./hud/fcuh-ui.js"></script>'
-];
-
 function fail(message) {
   console.error("[freecode-usage-hud] " + message);
   process.exit(1);
@@ -204,6 +214,16 @@ function fail(message) {
 
 function eolOf(text) {
   return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function countOccurrences(text, needle) {
+  let count = 0;
+  let idx = text.indexOf(needle);
+  while (idx >= 0) {
+    count += 1;
+    idx = text.indexOf(needle, idx + needle.length);
+  }
+  return count;
 }
 
 // Returns the full block, including start/end marker lines, joined with eol and ending with eol.
@@ -241,29 +261,27 @@ function stripBlock(text, html, label) {
   if (to < 0) to = text.length;
   else to += 1;
 
-  const next = text.slice(0, from) + text.slice(to);
-  return { text: next, found: true };
+  return { text: text.slice(0, from) + text.slice(to), found: true };
 }
 
-function countOccurrences(text, needle) {
-  let count = 0;
-  let idx = text.indexOf(needle);
-  while (idx >= 0) {
-    count += 1;
-    idx = text.indexOf(needle, idx + needle.length);
+// Finds the single injection anchor among the known build styles.
+function findAnchor(text, defs, label) {
+  for (const def of defs) {
+    const re = new RegExp(def.re.source, def.re.flags);
+    const matches = [];
+    let m;
+    while ((m = re.exec(text))) matches.push(m);
+    if (matches.length > 1) fail(label + " 中找到多处（" + matches.length + "）注入锚点，无法确定注入位置，已停止。");
+    if (matches.length === 1) return { ...def.capture(matches[0]), label: def.label };
   }
-  return count;
+  fail(label + " 中未找到注入锚点，可能 FreeCode 版本已变化，已停止（未修改任何文件）。请更新 freecode-usage-hud 后重试。");
 }
 
-function insertAfterLine(text, anchor, block, label) {
-  const count = countOccurrences(text, anchor);
-  if (count !== 1) {
-    fail(label + " 中未找到唯一的注入锚点（找到 " + count + " 处），可能 FreeCode 版本已变化，已停止。");
-  }
-  const anchorIdx = text.indexOf(anchor);
-  const lineEnd = text.indexOf("\n", anchorIdx);
-  if (lineEnd < 0) return text + eolOf(text) + block;
-  return text.slice(0, lineEnd + 1) + block + text.slice(lineEnd + 1);
+function insertAfterAnchor(text, anchor, block, label) {
+  const idx = text.indexOf(anchor);
+  if (idx < 0 || countOccurrences(text, anchor) !== 1) fail(label + " 中的注入锚点不唯一，已停止。");
+  const end = idx + anchor.length;
+  return text.slice(0, end) + eolOf(text) + block + text.slice(end);
 }
 
 function insertBeforeBodyEnd(text, block, label) {
@@ -274,75 +292,114 @@ function insertBeforeBodyEnd(text, block, label) {
   const eol = eolOf(text);
   const lineStart = text.lastIndexOf("\n", closeIdx) + 1;
   const prefix = text.slice(lineStart, closeIdx);
-  if (prefix.trim() === "") {
-    return text.slice(0, lineStart) + block + text.slice(lineStart);
-  }
+  if (prefix.trim() === "") return text.slice(0, lineStart) + block + text.slice(lineStart);
   return text.slice(0, closeIdx) + eol + block + text.slice(closeIdx);
 }
 
-function ensureBackup(target, currentText, label, allowRefresh) {
-  fs.mkdirSync(path.dirname(target.backup), { recursive: true });
-  const exists = fs.existsSync(target.backup);
-  if (!exists || allowRefresh) {
-    fs.writeFileSync(target.backup, currentText, "utf8");
-    return true;
+// Rewrites the stored main-process block for the identifiers captured from the anchor.
+function renderMainBlock(info, eol) {
+  const body = MAIN_BLOCK.map(line => line
+    .replace(/^    handle\(/gm, "    hudHandle(")
+    .replace(/runtime\.api\(/g, "hudRuntime.api(")
+    .replace(/accountData\(/g, "hudAccount(")
+    .replace(/runtime\.accountUsage\(/g, "hudRuntime.accountUsage(")
+    .replace(/runtime\.fundedPickerModels\(/g, "hudRuntime.fundedPickerModels("));
+  const alias = "    const hudHandle = " + info.handle + ", hudRuntime = " + info.runtime + ", hudAccount = " + info.account + ";";
+  return renderBlock([alias, ...body], eol, false);
+}
+
+function renderPreloadBlock(info, eol) {
+  const body = [
+    "  usageHud: " + info.request + " => " + info.invoke + ".invoke('local:usage-hud', " + info.request + "),",
+    "  usageHudAccount: () => " + info.invoke + ".invoke('local:usage-hud-account'),"
+  ];
+  return renderBlock(body, eol, false);
+}
+
+function readHudFiles() {
+  return HUD_FILES.map(name => {
+    const file = path.join(scriptDir, "hud", name);
+    if (!fs.existsSync(file)) fail("未找到 HUD 脚本：" + file);
+    return { name, content: fs.readFileSync(file, "utf8") };
+  });
+}
+
+function removeLegacyBackups(store) {
+  if (store.mode !== "dir") return;
+  for (const rel of ["dist/.hud-backup", "desktop/.hud-backup", "dist/.zh-backup", "desktop/.zh-backup"]) {
+    const dir = path.join(store.appDir, ...rel.split("/"));
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   }
-  return false;
 }
 
-if (!fs.existsSync(path.join(appDir, "desktop", "main.cjs"))) {
-  fail("未找到 FreeCode 安装目录：" + appDir + "。请用 -InstallDir 指定实际安装路径。");
-}
-for (const target of Object.values(targets)) {
-  if (!fs.existsSync(target.file)) fail("未找到目标文件：" + target.file);
-}
+function main() {
+  let store;
+  try { store = openStore(installDir); } catch (error) { fail(error.message); }
+  const layout = store.mode === "asar" ? "resources/app.asar" : "resources/app";
+  console.log("[freecode-usage-hud] 客户端 " + store.version + "（build " + store.buildNumber + "），布局：" + layout);
 
-let changed = 0;
-let alreadyClean = 0;
+  const targets = [
+    { rel: "desktop/main.cjs", html: false },
+    { rel: "desktop/preload.cjs", html: false },
+    { rel: "dist/local.html", html: true }
+  ];
+  for (const target of targets) {
+    if (store.read(target.rel) === null) fail("客户端中未找到 " + target.rel + "，可能 FreeCode 版本结构已变化，已停止（未修改任何文件）。");
+  }
 
-if (restore) {
-  for (const [name, target] of Object.entries(targets)) {
-    const original = fs.readFileSync(target.file, "utf8");
-    const result = stripBlock(original, target.html, target.file);
-    if (!result.found) {
-      alreadyClean += 1;
-      continue;
+  if (restore) {
+    let removed = 0;
+    for (const target of targets) {
+      const before = store.read(target.rel);
+      const result = stripBlock(before, target.html, target.rel);
+      if (!result.found) continue;
+      store.write(target.rel, result.text);
+      removed += 1;
+      console.log("[restore] " + target.rel + "：已移除 freecode-usage-hud 代码块");
     }
-    fs.writeFileSync(target.file, result.text, "utf8");
-    changed += 1;
-    console.log("[restore] " + name + ": removed freecode-usage-hud block");
+    let filesRemoved = 0;
+    for (const name of HUD_FILES) {
+      const rel = "dist/hud/" + name;
+      if (store.exists(rel)) { store.remove(rel); filesRemoved += 1; }
+    }
+    try {
+      const result = store.commit({ backup: false });
+      if (removed === 0 && filesRemoved === 0) console.log("[restore] 未发现 HUD 注入，无需处理");
+      else console.log("[restore] 完成：清理 " + result.changed.length + " 处（app.asar 已重建并同步完整性校验）");
+    } catch (error) { fail(error.message); }
+    removeLegacyBackups(store);
+    return;
   }
-  if (changed === 0) console.log("[restore] no freecode-usage-hud block found; nothing to do");
-  else console.log("[restore] restored " + changed + " file(s)");
-  process.exit(0);
+
+  // ---- apply ----
+  const hudFiles = readHudFiles();
+
+  const mainText = store.read("desktop/main.cjs");
+  const mainStripped = stripBlock(mainText, false, "desktop/main.cjs");
+  const mainInfo = findAnchor(mainStripped.text, MAIN_ANCHORS, "desktop/main.cjs");
+  const mainNext = insertAfterAnchor(mainStripped.text, mainInfo.anchor, renderMainBlock(mainInfo, eolOf(mainStripped.text)), "desktop/main.cjs");
+  store.write("desktop/main.cjs", mainNext);
+
+  const preloadText = store.read("desktop/preload.cjs");
+  const preloadStripped = stripBlock(preloadText, false, "desktop/preload.cjs");
+  const preloadInfo = findAnchor(preloadStripped.text, PRELOAD_ANCHORS, "desktop/preload.cjs");
+  const preloadNext = insertAfterAnchor(preloadStripped.text, preloadInfo.anchor, renderPreloadBlock(preloadInfo, eolOf(preloadStripped.text)), "desktop/preload.cjs");
+  store.write("desktop/preload.cjs", preloadNext);
+
+  const htmlText = store.read("dist/local.html");
+  const htmlStripped = stripBlock(htmlText, true, "dist/local.html");
+  const htmlNext = insertBeforeBodyEnd(htmlStripped.text, renderBlock(HTML_BLOCK, eolOf(htmlStripped.text), true), "dist/local.html");
+  store.write("dist/local.html", htmlNext);
+
+  for (const file of hudFiles) store.write("dist/hud/" + file.name, file.content);
+
+  let result;
+  try { result = store.commit(); } catch (error) { fail(error.message); }
+  const state = [mainStripped.found, preloadStripped.found, htmlStripped.found].some(Boolean) ? "refreshed" : "injected";
+  console.log("[apply] main.cjs / preload.cjs / local.html：" + state + " freecode-usage-hud（锚点：" + mainInfo.label + " / " + preloadInfo.label + "）");
+  console.log("[apply] HUD 脚本：" + HUD_FILES.join(", ") + " -> dist/hud/");
+  if (result.changed.length === 0) console.log("[apply] 已是最新，无需改动客户端文件");
+  else console.log("[apply] 完成：写入 " + result.changed.length + " 个文件" + (store.mode === "asar" ? "（app.asar 已重建，freecode.exe 内的完整性校验值已同步）" : ""));
 }
 
-function applyOne(name, target, anchor, blockLines, isHtml) {
-  const original = fs.readFileSync(target.file, "utf8");
-  const stripped = stripBlock(original, isHtml, target.file);
-  const eol = eolOf(original);
-  const block = renderBlock(blockLines, eol, isHtml);
-
-  // Only refresh the backup when the file was not already carrying a HUD block;
-  // this keeps the backup a copy of the unpatched file even across uninstall/reinstall cycles.
-  const backedUp = ensureBackup(target, original, target.file, !stripped.found);
-
-  let next;
-  if (isHtml) next = insertBeforeBodyEnd(stripped.text, block, target.file);
-  else next = insertAfterLine(stripped.text, anchor, block, target.file);
-
-  if (next !== original) {
-    fs.writeFileSync(target.file, next, "utf8");
-    changed += 1;
-    console.log("[apply] " + name + ": " + (stripped.found ? "refreshed" : "injected") + " freecode-usage-hud block" + (backedUp ? " (backup saved)" : ""));
-  } else {
-    alreadyClean += 1;
-    console.log("[apply] " + name + ": already up to date");
-  }
-}
-
-applyOne("main", targets.main, MAIN_ANCHOR, MAIN_BLOCK, false);
-applyOne("preload", targets.preload, PRELOAD_ANCHOR, PRELOAD_BLOCK, false);
-applyOne("html", targets.html, null, HTML_BLOCK, true);
-
-console.log("[apply] done; changed=" + changed + ", unchanged=" + alreadyClean);
+main();
