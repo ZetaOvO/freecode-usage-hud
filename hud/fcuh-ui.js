@@ -202,10 +202,24 @@
         }
     }
 
+    // FreeCode's local IPC bridge (window.localFreecode.recent/runningChats/...) replies with an
+    // Effect-style envelope: { _tag: "Success", value: ... } or { _tag: "Failure", error: {...} }.
+    // Unwrap it so callers can work with the payload; a Failure becomes null.
+    function unwrapIpc(res) {
+        var cur = res, depth = 0;
+        while (cur && typeof cur === "object" && !Array.isArray(cur) && depth < 4) {
+            if (cur._tag === "Failure") return null;
+            if (cur._tag === "Success" && Object.prototype.hasOwnProperty.call(cur, "value")) { cur = cur.value; depth++; continue; }
+            break;
+        }
+        return cur;
+    }
+
     function unwrapList(res) {
+        res = unwrapIpc(res);
         if (!res || res.ok === false) return null;
         if (Array.isArray(res)) return res;
-        var json = res && Object.prototype.hasOwnProperty.call(res, "json") ? res.json : res;
+        var json = unwrapIpc(res && Object.prototype.hasOwnProperty.call(res, "json") ? res.json : res);
         if (!json || typeof json !== "object") return null;
         if (Array.isArray(json)) return json;
         if (Array.isArray(json.data)) return json.data;
@@ -213,19 +227,20 @@
         return null;
     }
 
-    // localFreecode.runningChats() returns the main-process reply array spread into an object
-    // ({ "0": [projectId, chatId], openCode, waiting }); accept that, plain arrays and IPC failures.
+    // localFreecode.runningChats() spreads its IPC envelope: { _tag, value: [[projectId, chatId], ...],
+    // openCode, waiting } (or { _tag: "Failure", error, openCode, waiting }). Accept that shape, the
+    // older { "0": [projectId, chatId], ... } spread, plain arrays and failures.
     function extractRunIds(res) {
         var json = res && Object.prototype.hasOwnProperty.call(res, "json") && res.ok !== undefined ? res.json : res;
         var ids = [];
-        if (!json) return ids;
+        if (!json || typeof json !== "object") return ids;
         function add(item) {
             var id = Array.isArray(item) ? item[1] : (item && (item.chatId || item.chat || item.id)) || (typeof item === "string" ? item : null);
             if (typeof id === "string" && id && ids.indexOf(id) < 0) ids.push(id);
         }
         function addList(list) { if (Array.isArray(list)) list.forEach(add); }
         if (Array.isArray(json)) { addList(json); return ids; }
-        if (typeof json !== "object") return ids;
+        if (json._tag === "Success" || json._tag === "Failure") addList(json.value);
         addList(json.runs);
         addList(json.waiting);
         if (Array.isArray(json.data)) addList(json.data);
@@ -915,6 +930,16 @@
         return parts.join("  ·  ");
     }
 
+    // The client's own title (recent-projects index) is authoritative; the engine often still says
+    // "New chat" for chats that FreeCode titled locally, so skip that placeholder and show untitled.
+    function realTitle() {
+        for (var i = 0; i < arguments.length; i++) {
+            var text = typeof arguments[i] === "string" ? arguments[i].trim() : "";
+            if (text && !/^new chat$/i.test(text)) return text;
+        }
+        return t("untitled");
+    }
+
     function pickerHtml() {
         if (state.chats.length < 2) return "";
         var list = state.chats.slice(0, 40);
@@ -923,7 +948,7 @@
             list = [{ id: state.sessionId, title: info && info.title ? info.title : "", running: false }].concat(list);
         }
         var options = list.map(function (c) {
-            var label = (c.title || t("untitled")) + (c.running ? " · " + t("sessionRunning") : "");
+            var label = realTitle(c.title) + (c.running ? " · " + t("sessionRunning") : "");
             return '<option value="' + esc(c.id) + '"' + (c.id === state.sessionId ? " selected" : "") + ">" + esc(label) + "</option>";
         }).join("");
         return '<label class="picker"><span>' + esc(t("sessionPicker")) + '</span><select data-role="session-select" aria-label="' + esc(t("sessionPicker")) + '">' + options + "</select></label>";
@@ -943,8 +968,10 @@
         var hit = C.cacheHitRate(tokens);
         var meta = sessionMeta(info, s.tools);
         var modelRef = info.model ? C.modelRef(info.model) : "";
+        var pickedChat = null;
+        state.chats.forEach(function (c) { if (c && c.id === state.sessionId) pickedChat = c; });
         html += heroHtml({
-            title: info.title || t("untitled"),
+            title: realTitle(pickedChat && pickedChat.title, info.title),
             meta: meta,
             metaTitle: modelRef ? modelRef + " · " + meta : meta,
             badge: cacheBadge(hit, tokens),

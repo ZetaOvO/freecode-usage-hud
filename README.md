@@ -173,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 - 本项目是**非官方注入式适配**，不是 FreeCode 官方插件；FreeCode 自动更新会整体替换 `resources\app.asar` 和 `freecode.exe`，更新后汉化与 HUD 都会失效，需要在完全退出客户端后重新运行 `apply-zh.ps1` 与 `apply-hud.ps1`。版本号或 build 变化后旧备份会自动作废，并在下次注入时重新生成。
 - FreeCode 没有向渲染层暴露可靠的「当前打开的会话」状态，因此「当前会话」按以下顺序推断：`runningChats()` 中正在运行的会话 → `/api/session/active` → 最近活跃的会话。推断不符合预期时，用页签下方的下拉框手动切换；手动选择会在自动刷新后保留。
-- 会话列表合并自 `recent()` 的项目/聊天摘要与引擎 `/api/session` 列表；由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。`/api/session/{id}` 目前只用于补充标题/Agent/时间（引擎可能返回空的 `data`），标题缺失时回退到会话列表中的标题。
+- 会话列表以客户端自己的会话索引为准（`recent()` 返回的 `chatSummaries[].title`，与 FreeCode 侧边栏标题一致），引擎 `/api/session` 列表只用于补齐索引里没有的会话，标题仍为空或只有占位 `New chat` 时显示「未命名会话」。客户端本地 IPC 会把结果包成 `{ _tag: "Success", value }` 或 `{ _tag: "Failure", error }`，HUD 会先解包；`runningChats()` 的运行中会话 ID 来自同一包装。由外部 Harness 运行的会话可能读不到引擎消息，此时会显示提示。`/api/session/{id}` 目前只用于补充标题/Agent/时间（引擎可能返回空的 `data`），标题缺失时回退到会话列表中的标题。
 - 当前会话最多读取 40 页消息（8000 条），超出或中途某页失败时会在会话页提示「部分消息未能读取，当前显示的是已读取部分」。
 - FreeCode 账号额度依赖客户端已登录账号；未登录时显示「未读取到 FreeCode 额度信息」，其他读取错误会直接显示错误码。账号接口返回的「账号累计」是云端记录的历史总量，与本机引擎统计的全量 Token 口径不同，两者不要求相等。
 - 引擎没有记录推理或缓存 Token 的会话会如实显示 0，而不是按估算填充。实测本机 FreeCode 引擎（`opencode.db` 与 `/api/experimental/session/stats`）对所有会话返回的 `tokens.reasoning`、`tokens.cache.read`、`tokens.cache.write` 三项均为 0，因此推理、缓存读、缓存写都会显示为 0，页头显示「无缓存记录」；这是引擎侧的数据，不是悬浮窗漏读。引擎开始上报这些字段后无需改动即可显示真实数值。
