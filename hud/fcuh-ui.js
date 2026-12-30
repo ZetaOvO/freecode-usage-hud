@@ -10,6 +10,7 @@
 
     var t = C.t, num = C.num;
     var STORE_KEY = "freecode-usage-hud:v1";
+    var SPEED_KEY = "freecode-usage-hud:speed:v1";
     var TABS = [
         ["session", "tabSession"],
         ["today", "tabToday"],
@@ -34,6 +35,8 @@
         account: null,
         accountAt: 0,
         accountLoading: false,
+        speed: { store: null, rounds: [], loading: false, error: null, fetchedAt: 0, scannedCount: 0 },
+        reset: { from: 0, fetchedAt: 0, loading: false, data: null, error: null, run: null },
         loading: false,
         pendingRefresh: false,
         retryCount: 0,
@@ -52,6 +55,7 @@
     // `YYYY-MM-DD` -> { key, stats, fetchedAt, error }. Past days stay cached for the session; today refreshes on the TTL.
     var dayCache = Object.create(null);
     var heatRun = null, heatAgain = false;
+    var speedRun = null, speedRescanAll = false, speedSaved = "";
 
     function modelLabels() {
         var funded = state.account && state.account.funded;
@@ -258,6 +262,109 @@
         return res && res.ok && res.json && res.json.data ? C.normalizeStats(res.json.data) : null;
     }
 
+    function speedCursorOf(res) {
+        if (!res || !res.ok || !res.json) return null;
+        var json = unwrapIpc(res.json);
+        return json && json.cursor && typeof json.cursor.next === "string" && json.cursor.next ? json.cursor.next : null;
+    }
+
+    // Speed rounds live in their own localStorage key so the user's HUD settings stay untouched.
+    function loadSpeedStore() {
+        try {
+            var raw = window.localStorage.getItem(SPEED_KEY);
+            var store = C.normalizeSpeedStore(raw ? JSON.parse(raw) : null);
+            speedSaved = JSON.stringify(store);
+            return store;
+        } catch (e) {
+            speedSaved = "";
+            return C.normalizeSpeedStore(null);
+        }
+    }
+
+    function applySpeedStore(store) {
+        state.speed.store = C.normalizeSpeedStore(store);
+        state.speed.rounds = C.flattenSpeedRounds(state.speed.store);
+    }
+
+    function saveSpeedStore() {
+        try {
+            var text = JSON.stringify(state.speed.store);
+            if (text === speedSaved) return;
+            window.localStorage.setItem(SPEED_KEY, text);
+            speedSaved = text;
+        } catch (e) {}
+    }
+
+    // Background scan of assistant-message timings; it never holds up the regular refresh.
+    function refreshSpeed(agg, forceAll) {
+        if (!agg || !Array.isArray(agg.apiSessions)) return null;
+        if (speedRun) {
+            if (forceAll) speedRescanAll = true;
+            return speedRun;
+        }
+        var base = C.normalizeSpeedStore(state.speed.store);
+        var dirty = false;
+        state.speed.loading = true;
+        speedRescanAll = false;
+        speedRun = C.scanSpeedStore(request, agg.apiSessions, {
+            cursor: agg.apiSessionsCursor || null,
+            store: base,
+            forceAll: !!forceAll
+        }).then(function (res) {
+            if (res) {
+                var candidate = C.mergeSpeedStores(base, res.store || base);
+                if (JSON.stringify(candidate) !== JSON.stringify(C.normalizeSpeedStore(state.speed.store))) {
+                    applySpeedStore(candidate);
+                    dirty = true;
+                }
+                state.speed.error = res.failed && res.failed.length ? t("speedPartial", { count: res.failed.length }) : null;
+                state.speed.fetchedAt = Date.now();
+                state.speed.scannedCount = res.scannedCount || 0;
+            }
+        }, function (error) {
+            state.speed.error = String((error && error.message) || error);
+        }).then(function () {
+            state.speed.loading = false;
+            speedRun = null;
+            if (dirty) saveSpeedStore();
+            if (state.data) render();
+            // A manual refresh arrived while this scan was in flight: rescan right away.
+            if (speedRescanAll) {
+                speedRescanAll = false;
+                refreshSpeed(state.data, true);
+            }
+        });
+        return speedRun;
+    }
+
+    // Usage since the last allowance reset: stats from the reset boundary up to the aggregate snapshot.
+    function ensureResetStats(force) {
+        var data = state.data, acc = state.account;
+        if (!data || !acc || !acc.usage || !acc.usage.resetsAt) return null;
+        var from = C.lastResetAt(acc.usage.resetsAt, data.now);
+        if (!(from > 0)) return null;
+        var r = state.reset;
+        var prevData = r.from === from ? r.data : null;
+        if (r.loading) return r.run;
+        if (!force && prevData && !r.error && Date.now() - r.fetchedAt < 20000) return null;
+        var run = request(statsPath(from, data.now, false)).then(function (res) {
+            if (state.reset.run !== run) return;
+            var stats = readStats(res);
+            if (stats) {
+                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: stats, error: null, run: null };
+            } else {
+                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: C.httpError(res), run: null };
+            }
+            if (state.data) render();
+        }, function (error) {
+            if (state.reset.run !== run) return;
+            state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: String((error && error.message) || error), run: null };
+            if (state.data) render();
+        });
+        state.reset = { from: from, fetchedAt: prevData ? r.fetchedAt : 0, loading: true, data: prevData, error: null, run: run };
+        return run;
+    }
+
     function buildChats(projectsRes, runningRes, listRes, activeRes) {
         var chats = [], seen = Object.create(null), runSet = Object.create(null);
         extractRunIds(runningRes).forEach(function (id) { runSet[id] = true; });
@@ -312,6 +419,8 @@
                 month: readStats(monthRes),
                 all: readStats(allRes),
                 chats: buildChats(r[5], r[6], r[3], r[4]),
+                apiSessions: unwrapList(r[3]) || [],
+                apiSessionsCursor: speedCursorOf(r[3]),
                 errors: {
                     today: readStats(todayRes) ? null : C.httpError(todayRes),
                     month: readStats(monthRes) ? null : C.httpError(monthRes),
@@ -339,7 +448,10 @@
             state.accountAt = Date.now();
             if (!raw) state.account = { usage: null, funded: null, errors: { account: "unavailable" } };
             else state.account = C.normalizeAccount(raw) || { usage: null, funded: null, errors: { account: "unreadable" } };
-            if (state.data) render();
+            if (state.data) {
+                ensureResetStats(force);
+                render();
+            }
         });
     }
 
@@ -445,6 +557,8 @@
             state.data = data;
             state.chats = data.chats;
             state.sessionId = pickSessionId(data.chats);
+            ensureResetStats(!!force);
+            refreshSpeed({ apiSessions: data.apiSessions || [], apiSessionsCursor: data.apiSessionsCursor || null }, !!force);
             if (data.today && data.month && data.all) {
                 state.retryCount = 0;
                 clearRetry();
@@ -606,7 +720,7 @@
         '</section>';
     }
 
-    function modelsSection(models) {
+    function modelsSection(models, byModel) {
         if (!models || !models.length) {
             return '<section class="block">' + sectionTitle(t("modelsTitle"), "") + '<div class="muted-line">' + esc(t("modelsEmpty")) + '</div></section>';
         }
@@ -618,7 +732,7 @@
         var rows = top.map(function (m) {
             var label = C.modelLabel(m.model, labels);
             var ref = C.modelRef(m.model);
-            var sub = (ref ? ref + " · " : "") + t("steps") + " " + C.fmtInt(m.steps);
+            var sub = (ref ? ref + " · " : "") + t("speedValue", { speed: C.fmtSpeed(C.speedForModel(byModel, m.model)) });
             return '<div class="row">' +
                 '<div class="row-main"><div class="row-name" title="' + esc(label + (ref ? " (" + ref + ")" : "")) + '">' + esc(label) + ' <span class="row-sub">' + esc(sub) + '</span></div>' +
                 '<div class="bar"><i style="width:' + Math.max(3, Math.round((m.total / max) * 100)) + '%"></i></div></div>' +
@@ -802,19 +916,23 @@
         '</section>';
     }
 
-    function activitySection(stats, monthStart, now) {
-        var series = C.buildDaySeries(stats.activity, monthStart, now);
-        var max = 0;
-        series.forEach(function (d) { if (d.steps > max) max = d.steps; });
+    // Monthly bar chart: each bar is that day's output speed (tok/s); hovering shows speed and output tokens.
+    function activitySection(stats, monthStart, now, speedByDay) {
+        var series = C.buildDaySeries(stats.activity, monthStart, now, speedByDay);
+        var maxSpeed = 0;
+        series.forEach(function (d) { if (num(d.speed) > maxSpeed) maxSpeed = num(d.speed); });
         var head = sectionTitle(t("activityTitle"), t("activeDays") + " " + C.fmtInt(stats.activeDays) + " · " + t("streak") + " " + C.fmtInt(stats.streak));
-        if (!max) return '<section class="block">' + head + '<div class="muted-line">' + esc(t("activityEmpty")) + '</div></section>';
+        if (!series.length) return '<section class="block">' + head + '<div class="muted-line">' + esc(t("activityEmpty")) + '</div></section>';
         var bars = series.map(function (d) {
-            var h = d.steps > 0 ? Math.max(4, Math.round((d.steps / max) * 100)) : 2;
-            return '<i class="' + (d.steps > 0 ? "on" : "off") + '" style="height:' + h + '%" title="' + esc(d.key + " · " + d.steps) + '"></i>';
+            var sp = num(d.speed);
+            var h = sp > 0 ? Math.max(4, Math.round((sp / maxSpeed) * 100)) : 3;
+            var tip = t("activityTip", { date: d.key, speed: C.fmtSpeed(sp > 0 ? sp : null), tokens: C.fmtTokens(d.out) });
+            return '<i class="' + (sp > 0 ? "on" : "off") + '" style="height:' + h + '%" title="' + esc(tip) + '"></i>';
         }).join("");
         function dayStartTs(d) { return Date.UTC(d.year, d.month - 1, d.day) - 8 * 3600000; }
-        var axis = '<div class="axis"><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[0])) : "") + '</span><span>' + esc(C.fmtInt(max)) + ' ' + esc(t("steps")) + '</span><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[series.length - 1])) : "") + '</span></div>';
-        return '<section class="block">' + head + '<div class="activity">' + bars + '</div>' + axis + '</section>';
+        var mid = maxSpeed > 0 ? t("activityPeak", { speed: C.fmtSpeed(maxSpeed) }) : t("activityPeakNone");
+        var axis = '<div class="axis"><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[0])) : "") + '</span><span>' + esc(mid) + '</span><span>' + esc(series.length ? C.fmtDayLabel(dayStartTs(series[series.length - 1])) : "") + '</span></div>';
+        return '<section class="block">' + head + '<div class="act-sub">' + esc(t("activitySubtitle")) + '</div><div class="activity">' + bars + '</div>' + axis + '</section>';
     }
 
     // A meter driven by usedRatio (0..1, the share already consumed). badges: [{ text, tone }].
@@ -832,6 +950,26 @@
             (pct === null ? "" : '<div class="meter-bar"><i class="' + tone + '" style="width:' + pct.toFixed(1) + '%"></i></div>') +
             (o.foot ? '<div class="meter-foot">' + esc(o.foot) + '</div>' : "") +
         '</div>';
+    }
+
+    // "Since last reset" summary shown at the right of the daily allowance title: cumulative usage
+    // from the last reset boundary up to the aggregate snapshot time.
+    function quotaSinceResetHtml(usage, now) {
+        var from = C.lastResetAt(usage && usage.resetsAt, now);
+        var reset = state.reset;
+        function line(value, tip) {
+            return '<span class="quota-reset"' + (tip ? ' title="' + esc(tip) + '"' : "") + '>' + esc(t("quotaSinceReset")) + ' <b>' + esc(value) + '</b></span>';
+        }
+        if (!(from > 0)) return line(t("none"), "");
+        var data = reset && reset.from === from ? reset.data : null;
+        if (!data) {
+            var err = reset && reset.from === from ? reset.error : null;
+            return line(t("none"), err ? t("error", { error: err }) : t("loading"));
+        }
+        var tokens = C.totalTokens(data.tokens);
+        var cost = C.fmtCost(data.cost);
+        var full = t("quotaSinceResetTip", { time: C.fmtWhen(from, now), tokens: C.fmtTokens(tokens), cost: cost, sessions: C.fmtInt(data.sessions) });
+        return line(C.fmtTokens(tokens) + " tok · " + cost, full);
     }
 
     // FreeCode account allowance (daily / promo / Ergo) comes from the account bridge.
@@ -852,7 +990,7 @@
                     var pct = Math.max(0, Math.min(100, ratio * 100));
                     var danger = pct >= 100;
                     accountInner += '<div class="quota-big">' +
-                        '<div class="quota-big-top"><span>' + esc(t("quotaDaily")) + '</span>' + (danger ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + '</div>' +
+                        '<div class="quota-big-top"><span>' + esc(t("quotaDaily")) + '</span><span class="quota-big-right">' + (danger ? '<span class="badge tone-low">' + esc(t("quotaLimited")) + '</span>' : "") + quotaSinceResetHtml(usage, now) + '</span></div>' +
                         '<div class="quota-big-num' + (danger ? " danger" : "") + '">' + esc(t("quotaUsed", { pct: C.fmtPercent(ratio, 1) })) + '<span>' + esc(t("quotaLeft", { pct: C.fmtPercent(Math.max(0, 1 - ratio), 1) })) + '</span></div>' +
                         '<div class="meter-bar big"><i class="' + (danger ? "c-cwrite" : "c-input") + '" style="width:' + pct.toFixed(1) + '%"></i></div>' +
                         (usage.resetsAt ? '<div class="meter-foot">' + esc(t("quotaResets", { time: C.fmtWhen(usage.resetsAt, now) })) + '</div>' : "") +
@@ -921,12 +1059,12 @@
     }
     // ---- tab renderers ------------------------------------------------------------------
 
-    function sessionMeta(info, tools) {
+    function sessionMeta(info, tools, speed) {
         var parts = [];
         if (info.model) parts.push(C.modelLabel(info.model, modelLabels()));
         if (info.agent) parts.push("Agent " + info.agent);
         if (info.time && (info.time.updated || info.time.created)) parts.push(t("updatedAt") + " " + C.fmtDateTime(info.time.updated || info.time.created));
-        if (tools) parts.push(t("steps") + " " + C.fmtInt(tools.steps) + " · " + t("prompts") + " " + C.fmtInt(tools.prompts));
+        if (tools) parts.push(t("prompts") + " " + C.fmtInt(tools.prompts) + " · " + t("speedValue", { speed: C.fmtSpeed(speed) }));
         return parts.join("  ·  ");
     }
 
@@ -966,7 +1104,8 @@
         var tokens = C.normalizeTokens(info.tokens);
         var total = C.totalTokens(tokens);
         var hit = C.cacheHitRate(tokens);
-        var meta = sessionMeta(info, s.tools);
+        var sessSpeed = C.sessionSpeed(state.speed.rounds, s.id || state.sessionId);
+        var meta = sessionMeta(info, s.tools, sessSpeed);
         var modelRef = info.model ? C.modelRef(info.model) : "";
         var pickedChat = null;
         state.chats.forEach(function (c) { if (c && c.id === state.sessionId) pickedChat = c; });
@@ -1002,6 +1141,14 @@
         else if (kind === "month") { title = C.monthTitle(now); meta = "UTC+08:00"; }
         else { title = t("tabAll"); meta = t("allRange"); }
         var html = heroHtml({ title: title, meta: meta, badge: cacheBadge(hit, tokens), total: total, cost: stats.cost, tokens: tokens });
+        var from = kind === "today" ? data.dayStart : kind === "month" ? data.monthStart : 0;
+        var speedOv = C.speedOverview(state.speed.rounds, from, now);
+        var sp = speedOv.summary;
+        var hasSpeed = sp.n > 0 && sp.tokPerSec !== null && sp.tokPerSec > 0;
+        var speedText = hasSpeed ? t("speedValue", { speed: C.fmtSpeed(sp) }) : C.fmtSpeed(null);
+        var speedTitle = (hasSpeed
+            ? t("speedHelp", { out: C.fmtInt(sp.out), n: C.fmtInt(sp.n) })
+            : t("speedHelpNone")) + " " + t("speedMethod") + (state.speed.error ? " " + state.speed.error : "");
         html += cardsHtml([
             [t("input"), C.fmtTokens(tokens.input), TOKEN_COLORS.input, exactTitle(tokens.input)],
             [t("output"), C.fmtTokens(tokens.output), TOKEN_COLORS.output, exactTitle(tokens.output)],
@@ -1009,10 +1156,11 @@
             [t("cacheRead"), C.fmtTokens(tokens.cacheRead), TOKEN_COLORS.cacheRead, exactTitle(tokens.cacheRead)],
             [t("cacheWrite"), C.fmtTokens(tokens.cacheWrite), TOKEN_COLORS.cacheWrite, exactTitle(tokens.cacheWrite)],
             [t("sessions"), C.fmtInt(stats.sessions), "", ""],
-            [t("subagents"), C.fmtInt(stats.subagents), "", ""],
+            [t("speed"), speedText, "", speedTitle],
             [t("prompts"), C.fmtInt(stats.prompts), "", ""],
             [t("steps"), C.fmtInt(stats.steps), "", ""]
         ]);
+        if (state.speed.error) html += '<div class="muted-line warn">' + esc(state.speed.error) + '</div>';
         if (kind === "today") html += quotaSection(data);
         var totals = stats.tools.totals;
         if (totals.calls > 0 || stats.tools.usage.length > 0) {
@@ -1021,10 +1169,10 @@
                 : [];
             html += toolsSection(t("toolsTitle"), t("toolsCalls", { n: C.fmtInt(totals.calls) }), totals, entries);
         }
-        html += modelsSection(stats.models);
+        html += modelsSection(stats.models, speedOv.byModel);
         if (kind === "month") {
             html += heatmapSection(data);
-            html += activitySection(stats, data.monthStart, now);
+            html += activitySection(stats, data.monthStart, now, speedOv.byDay);
             html += quotaSection(data);
         }
         return html;
@@ -1275,7 +1423,7 @@
         ".hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}",
         ".hero-titles{min-width:0;flex:1 1 auto}",
         ".hero-title{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-        ".hero-meta{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}",
+        ".hero-meta{font-size:11px;color:var(--muted);line-height:1.45;margin-top:1px;overflow-wrap:anywhere}",
         ".badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600;white-space:nowrap;flex:none;background:var(--track);color:var(--fg-2)}",
         ".badge.tone-ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}",
         ".badge.tone-warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}",
@@ -1337,12 +1485,18 @@
         ".activity i{flex:1 1 0;border-radius:3px 3px 1px 1px;min-height:2px}",
         ".activity i.on{background:var(--accent)}",
         ".activity i.off{background:var(--track)}",
-        ".axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}",
+        ".act-sub{font-size:10.5px;color:var(--faint);line-height:1.45}",
+        ".axis{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}",
+        ".axis span:nth-child(2){color:var(--fg-2);font-weight:600;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".quota-group{display:flex;flex-direction:column;gap:8px}",
         ".quota-sub{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.02em}",
         ".quota{display:flex;flex-direction:column;gap:10px}",
         ".quota-big{background:var(--bg-soft);border-radius:var(--r-card-sm);padding:10px 12px;display:flex;flex-direction:column;gap:6px}",
         ".quota-big-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted);font-weight:600}",
+        ".quota-big-top>span:first-child{flex:none}",
+        ".quota-big-right{display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 6px;min-width:0}",
+        ".quota-reset{font-size:10.5px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;cursor:default}",
+        ".quota-reset b{color:var(--fg-2);font-weight:700}",
         ".quota-big-num{font-family:var(--font-num);font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15}",
         ".quota-big-num span{font-size:11px;font-weight:500;color:var(--muted);margin-left:8px}",
         ".quota-big-num.danger,.meter-pct.danger{color:var(--low)}",
@@ -1370,6 +1524,7 @@
         document.documentElement.appendChild(host);
         shadow = host.attachShadow({ mode: "open" });
         loadSettings();
+        applySpeedStore(loadSpeedStore());
         shadow.addEventListener("click", onShadowClick);
         shadow.addEventListener("change", onShadowChange);
         shadow.addEventListener("pointerdown", onPointerDown);

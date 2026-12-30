@@ -56,6 +56,12 @@
             toolsEmpty: "该会话暂无工具调用记录",
             sessions: "会话",
             subagents: "子代理",
+            speed: "输出速度",
+            speedValue: "{{speed}} tok/s",
+            speedHelp: "按生成耗时加权，含推理 token：{{out}} 个输出 tokens，共 {{n}} 轮。",
+            speedHelpNone: "还没有可用的生成耗时记录。",
+            speedMethod: "按 assistant 消息的生成耗时（streamed - created）估算；不足 0.25 秒或超过 15 分钟的一轮不计入。",
+            speedPartial: "{{count}} 个会话的速度数据读取失败",
             prompts: "提示词",
             steps: "步骤",
             activeDays: "活跃天数",
@@ -64,6 +70,10 @@
             modelsEmpty: "暂无模型用量数据",
             activityTitle: "本月每日活跃度",
             activityEmpty: "本月暂无活跃记录",
+            activitySubtitle: "按本地日期汇总输出速度，悬停柱形可查看当天速度与输出 Token",
+            activityPeak: "单日最高 {{speed}} tok/s",
+            activityPeakNone: "暂无生成耗时数据",
+            activityTip: "{{date}} · {{speed}} tok/s · {{tokens}} tokens",
             heatTitle: "每日用量热力图",
             heatLoading: "正在读取近 {{weeks}} 周每日用量…",
             heatWeeks: "近 {{count}} 周",
@@ -102,6 +112,8 @@
             sessionPartial: "部分消息未能读取，当前显示的是已读取部分。",
             quotaResets: "重置于 {{time}}",
             quotaLimited: "已用尽",
+            quotaSinceReset: "本次重置",
+            quotaSinceResetTip: "上次额度重置（{{time}}）至今的累计：{{tokens}} tok · {{cost}} · {{sessions}} 个会话",
             quotaLeft: "剩余 {{pct}}",
             quotaNone: "未读取到 FreeCode 额度信息（请确认已登录 FreeCode 账号）",
             quotaAccountError: "账号额度读取失败：{{error}}",
@@ -151,6 +163,12 @@
             toolsEmpty: "No tool calls in this session yet",
             sessions: "Sessions",
             subagents: "Subagents",
+            speed: "Output speed",
+            speedValue: "{{speed}} tok/s",
+            speedHelp: "Time-weighted average including reasoning tokens: {{out}} output tokens across {{n}} rounds.",
+            speedHelpNone: "No timed rounds recorded yet.",
+            speedMethod: "Estimated from assistant message timing (streamed - created); rounds under 0.25 s or over 15 min are ignored.",
+            speedPartial: "{{count}} sessions could not be read for speed",
             prompts: "Prompts",
             steps: "Steps",
             activeDays: "Active days",
@@ -159,6 +177,10 @@
             modelsEmpty: "No model usage yet",
             activityTitle: "Daily activity this month",
             activityEmpty: "No activity this month",
+            activitySubtitle: "Output speed per local calendar day; hover a bar for that day's speed and output tokens",
+            activityPeak: "Peak {{speed}} tok/s",
+            activityPeakNone: "No timing data yet",
+            activityTip: "{{date}} · {{speed}} tok/s · {{tokens}} tokens",
             heatTitle: "Daily usage heatmap",
             heatLoading: "Reading daily usage for the last {{weeks}} weeks…",
             heatWeeks: "Last {{count}} weeks",
@@ -197,6 +219,8 @@
             sessionPartial: "Some messages couldn't be read; showing what was loaded.",
             quotaResets: "Resets {{time}}",
             quotaLimited: "Limit reached",
+            quotaSinceReset: "Since last reset",
+            quotaSinceResetTip: "Since the last allowance reset ({{time}}): {{tokens}} tok · {{cost}} · {{sessions}} sessions",
             quotaLeft: "{{pct}} left",
             quotaNone: "No FreeCode allowance data (make sure you're signed in to FreeCode)",
             quotaAccountError: "Failed to read account allowance: {{error}}",
@@ -275,6 +299,15 @@
         if (Math.abs(n) >= 0.01) return "$" + n.toFixed(2);
         if (Math.abs(n) >= 0.0001) return "$" + trimZeros(n.toFixed(4));
         return (n > 0 ? "<" : ">") + "$0.0001";
+    }
+
+    /** Output speed text: accepts a rate or a { tokPerSec } summary; missing or non-positive rates show "—". */
+    function fmtSpeed(value) {
+        var raw = value && typeof value === "object" ? value.tokPerSec : value;
+        if (raw === null || raw === undefined || raw === "") return "—";
+        var n = Number(raw);
+        if (!Number.isFinite(n) || n <= 0) return "—";
+        return n.toFixed(1);
     }
 
     // ---- UTC+08:00 zone math (same display zone as the stats API) --------------------------
@@ -682,6 +715,379 @@
         return (m.providerID ? m.providerID + "/" : "") + m.id + (m.variant && m.variant !== "default" ? "#" + m.variant : "");
     }
 
+
+    // ---- Output speed (tok/s): rounds, persisted store, scanning and aggregation -------------
+    //
+    // One assistant message is one model round. The engine records `time.created` and `time.streamed`
+    // (last generated token); only `streamed - created` is generation time. `tokens.output` and
+    // `tokens.reasoning` are both generated tokens, so output speed counts both.
+    //
+    // Persisted store: { v, models: [modelKey], sessions: { [sid]: { updated, rounds } } } where a
+    // round is [messageId, createdMs, outTokens, genMs, modelIndex]. Scans append new rounds and stop
+    // at the previous newest round; a scan that reaches the oldest message rebuilds that session.
+
+    var SPEED_STORE_VERSION = 1;
+    var SPEED_MIN_MS = 250;
+    var SPEED_MAX_MS = 15 * 60 * 1000;
+    var SPEED_SCAN_PAGE_SIZE = 40;
+    var SPEED_SCAN_MAX_PAGES = 50;
+    var SPEED_SCAN_CONCURRENCY = 3;
+    var SPEED_SCAN_MAX_SESSIONS = 200;
+    var SPEED_SCAN_EXTRA_PAGES = 4;
+    var SPEED_STORE_MAX_SESSIONS = 200;
+    var SPEED_STORE_MAX_ROUNDS = 6000;
+
+    function speedModelKey(model) {
+        var m = model && typeof model === "object" ? model : {};
+        return (typeof m.providerID === "string" ? m.providerID : "") +
+            "|" + (typeof m.id === "string" && m.id ? m.id : "unknown") +
+            "|" + (typeof m.variant === "string" ? m.variant : "");
+    }
+
+    /** Converts one assistant message into a qualifying speed round, or null. */
+    function speedRoundFromMessage(message) {
+        if (!message || typeof message !== "object") return null;
+        var info = firstObject(message.info);
+        var data = firstObject(message.data);
+        var primary = data || info || message;
+        var type = message.type || message.role || (info && (info.type || info.role)) || (data && (data.type || data.role)) || primary.type || primary.role;
+        if (type !== "assistant") return null;
+        var id = typeof message.id === "string" && message.id ? message.id : (typeof primary.id === "string" && primary.id ? primary.id : null);
+        var time = firstObject(message.time, primary.time, info && info.time);
+        var tokens = firstObject(message.tokens, primary.tokens, info && info.tokens);
+        if (!id || !time || !tokens) return null;
+        var t = Math.round(num(time.created));
+        var out = num(tokens.output) + num(tokens.reasoning);
+        var ms = Math.round(num(time.streamed) - t);
+        if (!(t > 0) || !(out > 0) || !(ms >= SPEED_MIN_MS) || ms > SPEED_MAX_MS) return null;
+        var rawModel = message.model !== undefined ? message.model : (info && info.model !== undefined ? info.model : primary.model);
+        return { id: id, t: t, out: out, ms: ms, model: speedModelKey(normalizeModel(rawModel)) };
+    }
+
+    function finalizeSpeed(out, ms, n) {
+        var o = num(out), m = num(ms), c = Math.max(0, Math.round(num(n)));
+        var rate = m > 0 && o > 0 ? Math.round((o / (m / 1000)) * 10) / 10 : null;
+        return { tokPerSec: rate, out: o, ms: m, n: c };
+    }
+
+    function normalizeSpeedStore(raw) {
+        var src = raw && typeof raw === "object" ? raw : {};
+        var models = [];
+        var modelIndex = new Map();
+        function intern(key) {
+            var k = typeof key === "string" && key ? key : "|unknown|";
+            var i = modelIndex.get(k);
+            if (i === undefined) { i = models.length; models.push(k); modelIndex.set(k, i); }
+            return i;
+        }
+        var rawModels = Array.isArray(src.models) ? src.models : [];
+        var sessionsSrc = src.sessions && typeof src.sessions === "object" ? src.sessions : {};
+        var sids = Object.keys(sessionsSrc).filter(function (sid) {
+            return sid && sessionsSrc[sid] && typeof sessionsSrc[sid] === "object";
+        }).sort();
+        var staged = [];
+        for (var a = 0; a < sids.length; a++) {
+            var sid = sids[a], entry = sessionsSrc[sid];
+            var byId = new Map();
+            var rawRounds = Array.isArray(entry.rounds) ? entry.rounds : [];
+            for (var b = 0; b < rawRounds.length; b++) {
+                var rawRound = rawRounds[b];
+                if (!Array.isArray(rawRound) || rawRound.length < 5) continue;
+                var id = typeof rawRound[0] === "string" && rawRound[0] ? rawRound[0] : null;
+                var t = Math.round(num(rawRound[1]));
+                var out = num(rawRound[2]);
+                var ms = Math.round(num(rawRound[3]));
+                if (!id || !(t > 0) || !(out > 0) || !(ms >= SPEED_MIN_MS) || ms > SPEED_MAX_MS || byId.has(id)) continue;
+                var mi = Math.round(num(rawRound[4]));
+                var key = typeof rawModels[mi] === "string" && rawModels[mi] ? rawModels[mi] : "|unknown|";
+                byId.set(id, { id: id, t: t, out: out, ms: ms, model: key });
+            }
+            var rounds = Array.from(byId.values()).sort(function (x, y) {
+                return x.t - y.t || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+            });
+            var kept = rounds.length > SPEED_STORE_MAX_ROUNDS ? rounds.slice(rounds.length - SPEED_STORE_MAX_ROUNDS) : rounds;
+            staged.push({ sid: sid, updated: Math.max(0, Math.round(num(entry.updated))), rounds: kept });
+        }
+        var selected = staged;
+        if (staged.length > SPEED_STORE_MAX_SESSIONS) {
+            selected = staged.slice().sort(function (x, y) {
+                return y.updated - x.updated || (x.sid < y.sid ? -1 : 1);
+            }).slice(0, SPEED_STORE_MAX_SESSIONS);
+        }
+        selected.sort(function (x, y) { return x.sid < y.sid ? -1 : x.sid > y.sid ? 1 : 0; });
+        var sessions = {};
+        for (var c = 0; c < selected.length; c++) {
+            var item = selected[c];
+            sessions[item.sid] = {
+                updated: item.updated,
+                rounds: item.rounds.map(function (r) { return [r.id, r.t, r.out, r.ms, intern(r.model)]; })
+            };
+        }
+        return { v: SPEED_STORE_VERSION, models: models, sessions: sessions };
+    }
+
+    /** Flat list of rounds { sid, id, t, out, ms, model } used by every aggregation helper. */
+    function flattenSpeedRounds(store) {
+        var out = [];
+        if (!store || typeof store !== "object" || !store.sessions || typeof store.sessions !== "object") return out;
+        var models = Array.isArray(store.models) ? store.models : [];
+        Object.keys(store.sessions).forEach(function (sid) {
+            var entry = store.sessions[sid];
+            if (!entry || !Array.isArray(entry.rounds)) return;
+            entry.rounds.forEach(function (r) {
+                if (!Array.isArray(r) || r.length < 5) return;
+                out.push({
+                    sid: sid,
+                    id: r[0],
+                    t: num(r[1]),
+                    out: num(r[2]),
+                    ms: num(r[3]),
+                    model: typeof models[r[4]] === "string" && models[r[4]] ? models[r[4]] : "|unknown|"
+                });
+            });
+        });
+        return out;
+    }
+
+    /**
+     * Entry-level merge for the store: for each session the entry with the newer `updated`
+     * watermark wins (then more rounds, then canonical JSON).
+     */
+    function mergeSpeedStores(base, incoming) {
+        var a = normalizeSpeedStore(base);
+        var b = normalizeSpeedStore(incoming);
+        var models = a.models.slice();
+        var modelIndex = new Map(models.map(function (key, i) { return [key, i]; }));
+        function intern(key) {
+            var k = typeof key === "string" && key ? key : "|unknown|";
+            var i = modelIndex.get(k);
+            if (i === undefined) { i = models.length; models.push(k); modelIndex.set(k, i); }
+            return i;
+        }
+        var sessions = {};
+        var sidSet = new Set(Object.keys(a.sessions).concat(Object.keys(b.sessions)));
+        var sids = Array.from(sidSet).sort();
+        for (var s = 0; s < sids.length; s++) {
+            var sid = sids[s];
+            var ea = a.sessions[sid] || null, eb = b.sessions[sid] || null;
+            var chosen = ea, source = a.models;
+            if (!ea) { chosen = eb; source = b.models; }
+            else if (eb) {
+                var takeB = false;
+                if (eb.updated !== ea.updated) takeB = eb.updated > ea.updated;
+                else if (eb.rounds.length !== ea.rounds.length) takeB = eb.rounds.length > ea.rounds.length;
+                else takeB = JSON.stringify(eb) > JSON.stringify(ea);
+                if (takeB) { chosen = eb; source = b.models; }
+            }
+            sessions[sid] = {
+                updated: chosen.updated,
+                rounds: chosen.rounds.map(function (r) { return [r[0], r[1], r[2], r[3], intern(source[r[4]] || "|unknown|")]; })
+            };
+        }
+        return normalizeSpeedStore({ v: SPEED_STORE_VERSION, models: models, sessions: sessions });
+    }
+
+    /** Reads one session's assistant messages (newest first) until `head` or the oldest message. */
+    async function loadSessionSpeedRounds(request, sessionId, opts) {
+        var o = opts || {};
+        var head = typeof o.head === "string" && o.head ? o.head : null;
+        var limit = Math.max(1, Math.min(200, Math.round(num(o.limit)) || SPEED_SCAN_PAGE_SIZE));
+        var maxPages = Math.max(1, Math.min(200, Math.round(num(o.maxPages)) || SPEED_SCAN_MAX_PAGES));
+        var encoded = encodeURIComponent(sessionId);
+        var path = "/api/session/" + encoded + "/message?type=assistant&limit=" + limit + "&order=desc";
+        var previousCursor = null;
+        var rows = 0, pages = 0, sawHead = false, hitEnd = false, headId = null;
+        var rounds = [];
+        for (var page = 0; page < maxPages; page++) {
+            var res = await request(path);
+            if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
+                return { ok: false, status: res ? res.status : 0, rounds: [], rows: rows, pages: pages, head: headId, sawHead: sawHead, hitEnd: hitEnd };
+            }
+            pages += 1;
+            rows += res.json.data.length;
+            var stop = false;
+            for (var i = 0; i < res.json.data.length; i++) {
+                var message = res.json.data[i];
+                if (!message || typeof message !== "object") continue;
+                if (head && typeof message.id === "string" && message.id === head) { sawHead = true; stop = true; break; }
+                var round = speedRoundFromMessage(message);
+                if (!round) continue;
+                if (!headId) headId = round.id;
+                rounds.push(round);
+            }
+            if (stop) break;
+            var next = res.json.cursor && typeof res.json.cursor.next === "string" ? res.json.cursor.next : null;
+            if (!next || next === previousCursor || res.json.data.length === 0) { hitEnd = true; break; }
+            previousCursor = next;
+            path = "/api/session/" + encoded + "/message?type=assistant&limit=" + limit + "&cursor=" + encodeURIComponent(next);
+        }
+        return { ok: true, status: 200, rounds: rounds, rows: rows, pages: pages, head: headId, sawHead: sawHead, hitEnd: hitEnd };
+    }
+
+    /**
+     * Scans sessions whose `time.updated` changed since the last successful scan and returns an
+     * updated speed store. Failed sessions keep their previous entry and watermark.
+     */
+    async function scanSpeedStore(request, sessions, opts) {
+        var o = opts || {};
+        var base = normalizeSpeedStore(o.store);
+        var list = [];
+        var seen = new Set();
+        function addSession(s) {
+            if (!s || typeof s.id !== "string" || !s.id || seen.has(s.id) || list.length >= SPEED_SCAN_MAX_SESSIONS) return;
+            seen.add(s.id);
+            list.push(s);
+        }
+        (Array.isArray(sessions) ? sessions : []).forEach(addSession);
+        var cursor = typeof o.cursor === "string" && o.cursor ? o.cursor : null;
+        var previousCursor = null;
+        for (var page = 0; cursor && cursor !== previousCursor && page < SPEED_SCAN_EXTRA_PAGES && list.length < SPEED_SCAN_MAX_SESSIONS; page++) {
+            var pageRes = await request("/api/session?limit=50&cursor=" + encodeURIComponent(cursor));
+            if (!pageRes || !pageRes.ok || !pageRes.json || !Array.isArray(pageRes.json.data)) break;
+            pageRes.json.data.forEach(addSession);
+            previousCursor = cursor;
+            cursor = pageRes.json.cursor && typeof pageRes.json.cursor.next === "string" ? pageRes.json.cursor.next : null;
+            if (pageRes.json.data.length === 0) break;
+        }
+        var forceAll = !!o.forceAll;
+        var targets = [];
+        list.forEach(function (s) {
+            var updated = Math.round(num(s.time && s.time.updated));
+            var before = base.sessions[s.id] || null;
+            if (!forceAll && before && updated > 0 && before.updated === updated) return;
+            targets.push({ id: s.id, updated: updated, before: before });
+        });
+        var models = base.models.slice();
+        var modelIndex = new Map(models.map(function (key, i) { return [key, i]; }));
+        function intern(key) {
+            var k = typeof key === "string" && key ? key : "|unknown|";
+            var i = modelIndex.get(k);
+            if (i === undefined) { i = models.length; models.push(k); modelIndex.set(k, i); }
+            return i;
+        }
+        var sessionsOut = {};
+        Object.keys(base.sessions).forEach(function (sid) {
+            sessionsOut[sid] = { updated: base.sessions[sid].updated, rounds: base.sessions[sid].rounds.map(function (r) { return r.slice(); }) };
+        });
+        var failed = [], added = 0, next = 0;
+        async function worker() {
+            while (next < targets.length) {
+                var target = targets[next++];
+                var before = target.before;
+                var oldHead = !forceAll && before && before.rounds.length ? before.rounds[before.rounds.length - 1][0] : null;
+                var res;
+                try {
+                    res = await loadSessionSpeedRounds(request, target.id, { head: oldHead, maxPages: SPEED_SCAN_MAX_PAGES });
+                } catch (_) {
+                    res = { ok: false, rounds: [] };
+                }
+                if (!res || !res.ok) { failed.push(target.id); continue; }
+                var rounds = null;
+                if (oldHead && res.sawHead) {
+                    var old = before.rounds.map(function (r) {
+                        return { id: r[0], t: r[1], out: r[2], ms: r[3], model: models[r[4]] || "|unknown|" };
+                    });
+                    rounds = res.rounds.concat(old);
+                } else if (res.hitEnd) {
+                    // Reached the first message: rebuild (covers first scans, reverts and deletes).
+                    rounds = res.rounds;
+                } else {
+                    // Page cap hit before reaching the previous head: keep the old entry intact.
+                    failed.push(target.id);
+                    continue;
+                }
+                var byId = new Map();
+                rounds.forEach(function (r) { if (r && !byId.has(r.id)) byId.set(r.id, r); });
+                var sorted = Array.from(byId.values()).sort(function (x, y) {
+                    return x.t - y.t || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+                });
+                var kept = sorted.length > SPEED_STORE_MAX_ROUNDS ? sorted.slice(sorted.length - SPEED_STORE_MAX_ROUNDS) : sorted;
+                sessionsOut[target.id] = {
+                    updated: target.updated > 0 ? target.updated : before ? before.updated : 0,
+                    rounds: kept.map(function (r) { return [r.id, r.t, r.out, r.ms, intern(r.model)]; })
+                };
+                added += res.rounds.length;
+            }
+        }
+        var workers = [];
+        for (var w = 0; w < Math.min(SPEED_SCAN_CONCURRENCY, targets.length); w++) workers.push(worker());
+        await Promise.all(workers);
+        var store = normalizeSpeedStore({ v: SPEED_STORE_VERSION, models: models, sessions: sessionsOut });
+        return { ok: failed.length === 0, store: store, scannedCount: targets.length, added: added, failed: failed };
+    }
+
+    /** Accumulates speed over rounds in [from, to], optionally only one session. */
+    function speedUpperBound(to) {
+        if (to === undefined || to === null) return Infinity;
+        var n = Number(to);
+        return Number.isNaN(n) ? 0 : n;
+    }
+
+    function speedStats(rounds, from, to, sid) {
+        var lo = num(from), hi = speedUpperBound(to), out = 0, ms = 0, n = 0;
+        var list = Array.isArray(rounds) ? rounds : [];
+        for (var i = 0; i < list.length; i++) {
+            var r = list[i];
+            if (!r || (sid && r.sid !== sid)) continue;
+            var t = num(r.t);
+            if (t < lo || t > hi) continue;
+            out += num(r.out); ms += num(r.ms); n += 1;
+        }
+        return finalizeSpeed(out, ms, n);
+    }
+
+    /** Speed of one session across all stored rounds. */
+    function sessionSpeed(rounds, sid) {
+        if (!sid) return finalizeSpeed(0, 0, 0);
+        return speedStats(rounds, 0, Infinity, sid);
+    }
+
+    /** Overall, per-model and per-day speed for rounds in [from, to]. */
+    function speedOverview(rounds, from, to) {
+        var lo = num(from), hi = speedUpperBound(to);
+        var total = { out: 0, ms: 0, n: 0 };
+        var byModel = {}, byDay = {};
+        var list = Array.isArray(rounds) ? rounds : [];
+        for (var i = 0; i < list.length; i++) {
+            var r = list[i];
+            if (!r) continue;
+            var t = num(r.t);
+            if (t < lo || t > hi) continue;
+            var out = num(r.out), ms = num(r.ms);
+            total.out += out; total.ms += ms; total.n += 1;
+            var mk = r.model || "|unknown|";
+            var mb = byModel[mk] || (byModel[mk] = { out: 0, ms: 0, n: 0 });
+            mb.out += out; mb.ms += ms; mb.n += 1;
+            var dk = zoneDateKey(t);
+            var db = byDay[dk] || (byDay[dk] = { out: 0, ms: 0, n: 0 });
+            db.out += out; db.ms += ms; db.n += 1;
+        }
+        var modelsOut = {}, daysOut = {};
+        Object.keys(byModel).forEach(function (key) { modelsOut[key] = finalizeSpeed(byModel[key].out, byModel[key].ms, byModel[key].n); });
+        Object.keys(byDay).forEach(function (key) { daysOut[key] = finalizeSpeed(byDay[key].out, byDay[key].ms, byDay[key].n); });
+        return { summary: finalizeSpeed(total.out, total.ms, total.n), byModel: modelsOut, byDay: daysOut };
+    }
+
+    /** Looks up a stats model entry's speed, tolerating a missing providerID in either key. */
+    function speedForModel(byModel, model) {
+        if (!byModel || typeof byModel !== "object") return null;
+        var m = model && typeof model === "object" ? model : {};
+        var id = typeof m.id === "string" && m.id ? m.id : "unknown";
+        var variant = typeof m.variant === "string" ? m.variant : "";
+        var provider = typeof m.providerID === "string" ? m.providerID : "";
+        var exact = speedModelKey({ id: id, providerID: provider, variant: variant });
+        if (byModel[exact]) return byModel[exact];
+        var out = 0, ms = 0, n = 0, hit = false;
+        var suffix = "|" + id + "|" + variant;
+        Object.keys(byModel).forEach(function (key) {
+            if (key.slice(key.indexOf("|")) !== suffix) return;
+            if (provider && key !== provider + suffix) return;
+            hit = true;
+            out += num(byModel[key].out); ms += num(byModel[key].ms); n += num(byModel[key].n);
+        });
+        return hit ? finalizeSpeed(out, ms, n) : null;
+    }
+
     // ---- Account allowance (FreeCode cloud usage + funded models) ---------------------------
 
     function ratioOrNull(value) {
@@ -777,13 +1183,36 @@
         return { from: from, to: from + DAY_MS - 1 };
     }
 
-    /** One entry per UTC+08:00 calendar day from startTs through endTs, gaps filled with 0. */
-    function buildDaySeries(activity, startTs, endTs) {
+    /**
+     * Start of the current 24h allowance window: the last reset boundary at or before `now`.
+     * `resetsAt` is the end of the window the account last reported. When it is still ahead of
+     * `now`, the window started 24h earlier; once it has passed (stale account cache), advance in
+     * whole 24h steps to the most recent reset that already happened. Returns 0 when unknown.
+     */
+    function lastResetAt(resetsAt, now) {
+        var r = toMillis(resetsAt);
+        var n = num(now);
+        if (!(r > 0) || !(n > 0)) return 0;
+        if (r > n) {
+            var prev = r - DAY_MS;
+            return prev > 0 && prev <= n ? prev : 0;
+        }
+        var boundary = r + Math.floor((n - r) / DAY_MS) * DAY_MS;
+        return boundary > 0 && boundary <= n ? boundary : 0;
+    }
+
+    /**
+     * One entry per UTC+08:00 calendar day from startTs through endTs, gaps filled with 0.
+     * `speedByDay` maps YYYY-MM-DD to a speedOverview().byDay bucket and adds the day's speed and
+     * output tokens to each entry.
+     */
+    function buildDaySeries(activity, startTs, endTs, speedByDay) {
         var byDate = Object.create(null);
         for (var i = 0; i < (activity || []).length; i++) {
             var day = activity[i];
             if (day && typeof day.date === "string") byDate[day.date] = Math.max(byDate[day.date] || 0, num(day.steps));
         }
+        var speedDays = speedByDay && typeof speedByDay === "object" ? speedByDay : {};
         var series = [];
         var end = startOfZoneDay(endTs);
         var t = startOfZoneDay(startTs);
@@ -791,7 +1220,17 @@
             if (t > end) break;
             var key = zoneDateKey(t);
             var p = zoneParts(t);
-            series.push({ key: key, steps: byDate[key] || 0, day: p.day, month: p.month, year: p.year });
+            var sp = speedDays[key];
+            series.push({
+                key: key,
+                steps: byDate[key] || 0,
+                speed: sp && sp.tokPerSec !== null && sp.tokPerSec !== undefined ? num(sp.tokPerSec) : null,
+                out: sp ? num(sp.out) : 0,
+                rounds: sp ? num(sp.n) : 0,
+                day: p.day,
+                month: p.month,
+                year: p.year
+            });
             t += DAY_MS;
         }
         return series;
@@ -813,6 +1252,7 @@
         fmtTokens: fmtTokens,
         fmtPercent: fmtPercent,
         fmtCost: fmtCost,
+        fmtSpeed: fmtSpeed,
         fmtClock: fmtClock,
         fmtDateTime: fmtDateTime,
         fmtWhen: fmtWhen,
@@ -824,6 +1264,7 @@
         startOfZoneMonth: startOfZoneMonth,
         zoneDateKey: zoneDateKey,
         zoneDayBounds: zoneDayBounds,
+        lastResetAt: lastResetAt,
         normalizeTokens: normalizeTokens,
         totalTokens: totalTokens,
         cacheHitRate: cacheHitRate,
@@ -840,6 +1281,25 @@
         normalizeFunded: normalizeFunded,
         normalizeAccount: normalizeAccount,
         buildDaySeries: buildDaySeries,
+        SPEED_MIN_MS: SPEED_MIN_MS,
+        SPEED_MAX_MS: SPEED_MAX_MS,
+        SPEED_SCAN_PAGE_SIZE: SPEED_SCAN_PAGE_SIZE,
+        SPEED_SCAN_MAX_PAGES: SPEED_SCAN_MAX_PAGES,
+        SPEED_SCAN_MAX_SESSIONS: SPEED_SCAN_MAX_SESSIONS,
+        SPEED_STORE_MAX_SESSIONS: SPEED_STORE_MAX_SESSIONS,
+        SPEED_STORE_MAX_ROUNDS: SPEED_STORE_MAX_ROUNDS,
+        speedModelKey: speedModelKey,
+        speedRoundFromMessage: speedRoundFromMessage,
+        finalizeSpeed: finalizeSpeed,
+        normalizeSpeedStore: normalizeSpeedStore,
+        flattenSpeedRounds: flattenSpeedRounds,
+        mergeSpeedStores: mergeSpeedStores,
+        loadSessionSpeedRounds: loadSessionSpeedRounds,
+        scanSpeedStore: scanSpeedStore,
+        speedStats: speedStats,
+        sessionSpeed: sessionSpeed,
+        speedOverview: speedOverview,
+        speedForModel: speedForModel,
         httpError: httpError
     };
 })(window);
