@@ -36,7 +36,7 @@
         accountAt: 0,
         accountLoading: false,
         speed: { store: null, rounds: [], loading: false, error: null, fetchedAt: 0, scannedCount: 0 },
-        reset: { from: 0, fetchedAt: 0, loading: false, data: null, error: null, run: null },
+        reset: { from: 0, fetchedAt: 0, loading: false, data: null, error: null, run: null, tries: 0 },
         loading: false,
         pendingRefresh: false,
         retryCount: 0,
@@ -56,6 +56,11 @@
     var dayCache = Object.create(null);
     var heatRun = null, heatAgain = false;
     var speedRun = null, speedRescanAll = false, speedSaved = "";
+    // "Since last reset" auto-retry: a launch can race the engine (engine_unavailable), so a failed summary
+    // request backs off on its own timer a limited number of times instead of waiting for the next refresh.
+    var resetRetryTimer = null;
+    var RESET_RETRY_DELAY = 4000;
+    var RESET_RETRY_MAX = 5;
 
     function modelLabels() {
         var funded = state.account && state.account.funded;
@@ -337,6 +342,16 @@
         return speedRun;
     }
 
+    function scheduleResetRetry() {
+        if (resetRetryTimer) return;
+        if ((state.reset.tries || 0) > RESET_RETRY_MAX) return;
+        resetRetryTimer = window.setTimeout(function () {
+            resetRetryTimer = null;
+            if (document.visibilityState !== "visible") return;
+            ensureResetStats(false);
+        }, RESET_RETRY_DELAY);
+    }
+
     // Usage since the last allowance reset: stats from the reset boundary up to the aggregate snapshot.
     function ensureResetStats(force) {
         var data = state.data, acc = state.account;
@@ -347,21 +362,24 @@
         var prevData = r.from === from ? r.data : null;
         if (r.loading) return r.run;
         if (!force && prevData && !r.error && Date.now() - r.fetchedAt < 20000) return null;
+        var tries = r.from === from && !force ? (r.tries || 0) : 0;
         var run = request(statsPath(from, data.now, false)).then(function (res) {
             if (state.reset.run !== run) return;
             var stats = readStats(res);
             if (stats) {
-                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: stats, error: null, run: null };
+                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: stats, error: null, run: null, tries: 0 };
             } else {
-                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: C.httpError(res), run: null };
+                state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: C.httpError(res), run: null, tries: tries + 1 };
+                scheduleResetRetry();
             }
             if (state.data) render();
         }, function (error) {
             if (state.reset.run !== run) return;
-            state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: String((error && error.message) || error), run: null };
+            state.reset = { from: from, fetchedAt: Date.now(), loading: false, data: prevData, error: String((error && error.message) || error), run: null, tries: tries + 1 };
+            scheduleResetRetry();
             if (state.data) render();
         });
-        state.reset = { from: from, fetchedAt: prevData ? r.fetchedAt : 0, loading: true, data: prevData, error: null, run: run };
+        state.reset = { from: from, fetchedAt: prevData ? r.fetchedAt : 0, loading: true, data: prevData, error: null, run: run, tries: tries };
         return run;
     }
 
@@ -715,7 +733,7 @@
         if (totals.unfinished) meta.push(t("toolsUnfinished", { n: C.fmtInt(totals.unfinished) }));
         var rate = totals.calls > 0 ? totals.succeeded / totals.calls : null;
         if (rate !== null) meta.push(t("successRate", { v: C.fmtPercent(rate, 0) }));
-        return '<section class="block">' + sectionTitle(title, right) +
+        return '<section class="block tool-block">' + sectionTitle(title, right) +
             (entries && entries.length ? toolRowsHtml(entries, true) : '<div class="muted-line">' + esc(t("toolsEmpty")) + '</div>') +
             (meta.length ? '<div class="meta-line">' + esc(meta.join(" · ")) + '</div>' : "") +
         '</section>';
@@ -1155,6 +1173,7 @@
         });
         if (s.partial) html += '<div class="muted-line warn">' + esc(t("sessionPartial")) + '</div>';
         html += tokenCardsHtml(tokens);
+        html += quotaSection({ now: now });
         if (s.tools) {
             html += toolsSection(t("toolsTitle"), t("toolsCalls", { n: C.fmtInt(s.tools.calls) }), s.tools, C.topToolEntries(s.tools.byName, 10));
         }
@@ -1196,7 +1215,10 @@
             [t("steps"), C.fmtInt(stats.steps), "", ""]
         ]);
         if (state.speed.error) html += '<div class="muted-line warn">' + esc(state.speed.error) + '</div>';
-        if (kind === "today") html += quotaSection(data);
+        // The account allowance (daily allowance + "since last reset") belongs to the account, not to the
+        // selected stats range: show it under the summary cards on every tab so the reset summary is never
+        // hidden behind a tab switch or buried at the bottom of the month tab.
+        html += quotaSection(data);
         var totals = stats.tools.totals;
         if (kind === "month") {
             // The Month tab trades the tool-call breakdown for a ranking of conversations by tokens used.
@@ -1211,7 +1233,6 @@
         if (kind === "month") {
             html += heatmapSection(data);
             html += activitySection(stats, data.monthStart, now, speedOv.byDay);
-            html += quotaSection(data);
         }
         return html;
     }
@@ -1506,6 +1527,8 @@
         ".bar{height:4px;border-radius:var(--r-bar);background:var(--track);overflow:hidden;margin-top:4px}",
         ".bar i{display:block;height:100%;border-radius:var(--r-bar);background:var(--accent)}",
         ".meta-line{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}",
+        // Claude style gives the tool-call block's names, counts and stats the numeric/mono face; other styles keep their own fonts.
+        ".fcuh[data-style=claude] .tool-block .sec-title span:last-child,.fcuh[data-style=claude] .tool-block .row-name,.fcuh[data-style=claude] .tool-block .row-val,.fcuh[data-style=claude] .tool-block .meta-line{font-family:var(--font-num)}",
         ".muted-line{font-size:12px;color:var(--muted)}",
         ".muted-line.warn{color:var(--low)}",
         ".loading-line{padding:14px 2px}",
