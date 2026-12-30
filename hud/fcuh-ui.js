@@ -420,6 +420,7 @@
                 all: readStats(allRes),
                 chats: buildChats(r[5], r[6], r[3], r[4]),
                 apiSessions: unwrapList(r[3]) || [],
+                sessionsListed: !!unwrapList(r[3]),
                 apiSessionsCursor: speedCursorOf(r[3]),
                 errors: {
                     today: readStats(todayRes) ? null : C.httpError(todayRes),
@@ -717,6 +718,40 @@
         return '<section class="block">' + sectionTitle(title, right) +
             (entries && entries.length ? toolRowsHtml(entries, true) : '<div class="muted-line">' + esc(t("toolsEmpty")) + '</div>') +
             (meta.length ? '<div class="meta-line">' + esc(meta.join(" · ")) + '</div>' : "") +
+        '</section>';
+    }
+
+    // Conversation ranking (month tab): top conversations by cumulative tokens among the latest 50 sessions.
+    function sessionsSection(data) {
+        var listed = data.sessionsListed !== undefined ? !!data.sessionsListed : Array.isArray(data.apiSessions);
+        var rows = listed ? C.rankSessions(data.apiSessions, data.monthStart, 8) : [];
+        var right = rows.length ? t("sessionsRankCount", { n: C.fmtInt(rows.length) }) : "";
+        var body;
+        if (!rows.length) {
+            body = '<div class="muted-line">' + esc(t(listed ? "sessionsEmpty" : "sessionsUnavailable")) + '</div>';
+        } else {
+            var labels = modelLabels();
+            var max = rows[0].total || 1;
+            body = '<div class="srows">' + rows.map(function (s, i) {
+                var chat = sessionById(s.id);
+                var title = realTitle(chat && chat.title, s.title);
+                var hit = s.tokens.cacheRead === 0 && s.tokens.cacheWrite === 0
+                    ? t("cacheNone")
+                    : t("sessionsHit", { rate: C.fmtPercent(s.hit) });
+                var when = s.updated || s.created;
+                var sub = C.modelLabel(s.model, labels) + " · " + hit + (when ? " · " + C.fmtWhen(when, data.now) : "");
+                return '<div class="srow">' +
+                    '<span class="srow-rank">' + (i + 1) + '</span>' +
+                    '<div class="row-main"><div class="row-name" title="' + esc(title) + '">' + esc(title) + '</div>' +
+                    '<div class="srow-sub" title="' + esc(sub) + '">' + esc(sub) + '</div>' +
+                    '<div class="bar"><i style="width:' + Math.max(3, Math.round((s.total / max) * 100)) + '%"></i></div></div>' +
+                    '<div class="srow-val"><span class="srow-tok" title="' + esc(t("sessionsTokensTip", { n: C.fmtInt(s.total) })) + '">' + esc(C.fmtTokens(s.total)) + '</span>' +
+                    '<span class="srow-cost' + (s.cost > 0 ? "" : " zero") + '">' + esc(C.fmtCost(s.cost)) + '</span></div>' +
+                '</div>';
+            }).join("") + '</div>';
+        }
+        return '<section class="block">' + sectionTitle(t("sessionsRankTitle"), right) + body +
+            '<div class="meta-line">' + esc(t("sessionsRankSource")) + '</div>' +
         '</section>';
     }
 
@@ -1163,7 +1198,10 @@
         if (state.speed.error) html += '<div class="muted-line warn">' + esc(state.speed.error) + '</div>';
         if (kind === "today") html += quotaSection(data);
         var totals = stats.tools.totals;
-        if (totals.calls > 0 || stats.tools.usage.length > 0) {
+        if (kind === "month") {
+            // The Month tab trades the tool-call breakdown for a ranking of conversations by tokens used.
+            html += sessionsSection(data);
+        } else if (totals.calls > 0 || stats.tools.usage.length > 0) {
             var entries = stats.tools.usage.length
                 ? stats.tools.usage.slice(0, 8)
                 : [];
@@ -1457,6 +1495,14 @@
         ".row-name{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".row-sub{font-size:10.5px;font-weight:500;color:var(--faint)}",
         ".row-val{flex:none;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}",
+        ".srows{display:flex;flex-direction:column;gap:9px}",
+        ".srow{display:flex;align-items:center;gap:9px}",
+        ".srow-rank{flex:none;width:16px;text-align:right;font-size:10.5px;font-weight:700;color:var(--faint);font-variant-numeric:tabular-nums}",
+        ".srow-sub{font-size:10.5px;font-weight:500;color:var(--faint);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+        ".srow-val{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:2px;text-align:right}",
+        ".srow-tok{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}",
+        ".srow-cost{font-size:10.5px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}",
+        ".srow-cost.zero{color:var(--faint)}",
         ".bar{height:4px;border-radius:var(--r-bar);background:var(--track);overflow:hidden;margin-top:4px}",
         ".bar i{display:block;height:100%;border-radius:var(--r-bar);background:var(--accent)}",
         ".meta-line{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}",

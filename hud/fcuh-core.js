@@ -54,6 +54,13 @@
             toolsUnfinished: "进行中 {{n}}",
             successRate: "成功率 {{v}}",
             toolsEmpty: "该会话暂无工具调用记录",
+            sessionsRankTitle: "各对话额度消耗",
+            sessionsRankCount: "前 {{n}} 名",
+            sessionsRankSource: "按会话累计 Token 排名 · 取自最近 50 个会话 · 不含子会话",
+            sessionsEmpty: "该时段暂无会话记录",
+            sessionsUnavailable: "会话列表暂不可用",
+            sessionsHit: "命中 {{rate}}",
+            sessionsTokensTip: "{{n}} tokens",
             sessions: "会话",
             subagents: "子代理",
             speed: "输出速度",
@@ -161,6 +168,13 @@
             toolsUnfinished: "{{n}} running",
             successRate: "{{v}} success",
             toolsEmpty: "No tool calls in this session yet",
+            sessionsRankTitle: "Allowance usage by conversation",
+            sessionsRankCount: "Top {{n}}",
+            sessionsRankSource: "Ranked by session total tokens · latest 50 sessions · subagents excluded",
+            sessionsEmpty: "No sessions in this period",
+            sessionsUnavailable: "Session list unavailable",
+            sessionsHit: "{{rate}} hit",
+            sessionsTokensTip: "{{n}} tokens",
             sessions: "Sessions",
             subagents: "Subagents",
             speed: "Output speed",
@@ -414,6 +428,41 @@
         var t = normalizeTokens(tokens);
         var denom = t.input + t.cacheRead;
         return denom > 0 ? t.cacheRead / denom : null;
+    }
+
+    /**
+     * Root conversations (subagent sessions excluded) active in a range, ordered by token total.
+     * A session counts for the range when it was created or last updated inside it. The totals are
+     * the session's cumulative usage from the session list, not the usage inside the range.
+     */
+    function rankSessions(sessions, rangeStart, limit) {
+        if (!Array.isArray(sessions)) return [];
+        var start = num(rangeStart);
+        var rows = [];
+        for (var i = 0; i < sessions.length; i++) {
+            var s = sessions[i];
+            if (!s || s.parentID || typeof s.id !== "string" || !s.id) continue;
+            var created = num(s.time && s.time.created);
+            var updated = num(s.time && s.time.updated);
+            if (start > 0 && created < start && updated < start) continue;
+            var tokens = normalizeTokens(s.tokens);
+            var title = typeof s.title === "string" && s.title.trim() ? s.title.trim() : "";
+            rows.push({
+                id: s.id,
+                title: title || t("untitled"),
+                model: s.model || null,
+                agent: s.agent || "",
+                created: created,
+                updated: updated,
+                cost: num(s.cost),
+                tokens: tokens,
+                total: totalTokens(tokens),
+                hit: cacheHitRate(tokens)
+            });
+        }
+        rows.sort(function (a, b) { return (b.total - a.total) || (b.updated - a.updated); });
+        var max = num(limit);
+        return max > 0 ? rows.slice(0, max) : rows;
     }
 
     function emptyToolSummary() {
@@ -1268,6 +1317,7 @@
         normalizeTokens: normalizeTokens,
         totalTokens: totalTokens,
         cacheHitRate: cacheHitRate,
+        rankSessions: rankSessions,
         emptyToolSummary: emptyToolSummary,
         viewMessage: viewMessage,
         summarizeMessages: summarizeMessages,
