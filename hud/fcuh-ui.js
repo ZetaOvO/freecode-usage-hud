@@ -118,27 +118,6 @@
         return out.length ? ' style="' + esc(out.join(";")) + '"' : "";
     }
 
-    // Register fonts shipped with a style (window.FCUH_FONTS, embedded at the bottom of fcuh-themes.js) through
-    // the FontFace API. The client CSP only allows same-origin fonts, so data: URLs would be blocked; a binary
-    // FontFace source performs no fetch at all and works offline. Once loaded the HUD re-renders with the real face.
-    function registerThemeFonts() {
-        var defs = window.FCUH_FONTS;
-        if (!Array.isArray(defs) || !defs.length || typeof FontFace === "undefined" || !document.fonts) return;
-        var pending = [];
-        defs.forEach(function (f) {
-            if (!f || typeof f.family !== "string" || typeof f.data !== "string") return;
-            try {
-                var bin = window.atob(f.data);
-                var bytes = new Uint8Array(bin.length);
-                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                var face = new FontFace(f.family, bytes.buffer, { style: f.style || "normal", weight: String(f.weight || "400"), display: "swap" });
-                document.fonts.add(face);
-                pending.push(face.load().catch(function () {}));
-            } catch (e) {}
-        });
-        if (pending.length) Promise.all(pending).then(function () { if (host) render(); });
-    }
-
     // The FreeCode mark: a chromatic gradient plate (top-right) behind a dark plate with a white shell prompt.
     // Plate stops come from the style's swatch so a custom style recolors the mark with it.
     function platesSvg(def) {
@@ -1591,7 +1570,6 @@
         document.documentElement.appendChild(host);
         shadow = host.attachShadow({ mode: "open" });
         loadSettings();
-        registerThemeFonts();
         applySpeedStore(loadSpeedStore());
         shadow.addEventListener("click", onShadowClick);
         shadow.addEventListener("change", onShadowChange);
