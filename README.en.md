@@ -22,7 +22,7 @@ The HUD sits in the bottom-right corner of the local window; it can be dragged a
 
 Light-theme images are the default below; in GitHub dark mode the matching dark-theme images appear automatically. The Chinese README shows the Chinese interface: [README.md](README.md).
 
-**About the screenshots.** Every image was rendered by this repository's real `hud\fcuh-ui.js` in a static test page and then cropped (transparent background, 2× pixel density). The test page uses fictional demo sessions and statistics: the session titles, model usage and all numbers were invented for the demo, and none is a capture of a real session on a machine. The screenshots match the client file layout of `0.1.0-rc.2043`, and were taken before output speed, "Since last reset" and the Month tab's "Allowance usage by conversation" were added; the cards and charts in a running HUD may differ in detail.
+**About the screenshots.** Every image was rendered by this repository's real `hud\fcuh-ui.js` in a static test page and then cropped (transparent background, 2× pixel density). The test page uses fictional demo sessions and statistics: the session titles, model usage and all numbers were invented for the demo, and none is a capture of a real session on a machine. The screenshots match the client file layout of `0.1.0-rc.2043`, and were taken before output speed, "Since last reset", the Month tab's "Allowance usage by conversation" and the Claude style were added; the cards and charts in a running HUD may differ in detail.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/styles.png">
@@ -82,17 +82,19 @@ Light-theme images are the default below; in GitHub dark mode the matching dark-
 
 ## HUD styles
 
-The HUD's look is kept apart from its interface logic: every style is defined in `window.FCUH_THEMES` in `hud\fcuh-themes.js` as plain data (CSS variables and logo), and `fcuh-ui.js` inlines the variables on the HUD root element. Three styles are built in:
+The HUD's look is kept apart from its interface logic: every style is defined in `window.FCUH_THEMES` in `hud\fcuh-themes.js` as plain data (CSS variables, fonts and logo), and `fcuh-ui.js` inlines the variables on the HUD root element. Four styles are built in:
 
 | Style | id | Notes |
 | --- | --- | --- |
 | FreeCode original (default) | `freecode` | Taken from the FreeCode client's UI tokens: paper-white / ink neutral surfaces, `Public Sans` UI font + `Paper Mono` numeric font, two-plate `$` logo, a five-stop gradient strip on top of the panel and under the active tab, and the five token colours remapped to the logo palette; light/dark follows the window |
 | Classic blue | `classic` | The HUD's early blue/grey look: blue accent, `▦` icon, system fonts, blue/green/purple/orange/red tokens; light/dark follows the window |
 | Terminal | `terminal` | Taken from the freecode.sh website: `#0f1315` dark background + `#00afdd` cyan accent, `Paper Mono` throughout, uppercase tabs, a seven-stop arc gradient, smaller corner radii; always dark |
+| Claude style | `claude` | Follows Anthropic's published palette and the typographic roles in Claude's official design guidelines: Ivory `#FAF9F5` paper + Parchment `#F0EEE6` cards + Oat `#E8E6DC` hover + Slate ink `#141413` text, with Clay `#D97757` as the single accent (hover `#C6613F`), warm grey `#DEDCD1` hairlines, a 2px Clay-to-Oat strip on top and a `✳` glyph logo; `Anthropic Serif` for headings, `Anthropic Sans` for UI text and `Anthropic Mono` for numbers (all three fonts are embedded); dark mode keeps the same warm ramp: `#262624` panel + `#30302E` cards + `#FAF9F5` text; light/dark follows the window |
 
 - **Switching**: click `◐` in the header to open the style panel above the tabs; picking a style applies it at once and writes it to `localStorage` (the `style` field of key `freecode-usage-hud:v1`), so it is kept next time. With focus inside the HUD, `Esc` first closes the style panel and a second press collapses to the pill.
 - **Changing / adding a style**: edit `hud\fcuh-themes.js` (each style is an `{ id, name: { zh, en }, mode, logo, glyph, swatch, vars }` object; the field comments are at the top of the file), then run `apply-hud.ps1` again and fully restart the client. If `fcuh-themes.js` is missing or `window.FCUH_THEMES` is empty, the HUD falls back to the stylesheet defaults (the classic blue look) and hides the `◐` button; a stored style id that does not exist also falls back to the first style in the list.
 - `mode`: `auto` follows the local window's light/dark mode, `light` / `dark` pin it. `logo`: `plates` draws the two-plate logo from `swatch`, `glyph` shows the single character in `glyph`. `swatch` needs at least 2 colours and forms the gradient chip in the style panel (and the logo gradient with `plates`).
+- **Embedded fonts**: `window.FCUH_FONTS` (at the bottom of the same file) holds the font data shipped with a style (base64). On start-up `fcuh-ui.js` decodes it to binary buffers and registers them through the `FontFace` API, so no network request is made and no `data:` font URL is needed (the page CSP falls back to `default-src 'self'` for fonts and would block those). The Claude style uses three Anthropic Web faces (Sans / Serif / Mono, all Regular 400); if registration fails or a glyph is missing (for example CJK), the font stacks fall back to Georgia, system serif/sans faces and the system Chinese font.
 - `vars` is split into `base` (applies in both modes), `light` and `dark` (override `base`); keys must be CSS custom properties starting with `--`, and values must not contain `; < > "`. All supported variables:
 
 | Variable | Purpose |
@@ -102,7 +104,8 @@ The HUD's look is kept apart from its interface logic: every style is defined in
 | `--grad` `--stripe-h` `--tab-ink` `--tab-inset` `--spark` | Top gradient strip of the panel and its height, the active-tab underline (solid `--accent` when unset) and its left/right inset, the pill dot |
 | `--heat` | Fill of used cells in the heatmap (same as `--accent` when unset); opacity steps are computed by the UI |
 | `--logo-bg` `--logo-fg` | Background and text colour of the glyph logo (the `plates` gradient comes from `swatch`) |
-| `--font-ui` `--font-num` | UI font, large-number font (inherited by default) |
+| `--font-ui` `--font-display` `--font-num` | UI font, display font (brand name, hero title, section titles; same as `--font-ui` when unset), large-number font (inherited by default) |
+| `--display-weight` `--sec-size` `--sec-tt` `--sec-ls` | Heading weight (default `700`); section-title size, case and letter spacing (default `11px` / `uppercase` / `.04em`; the count on the right stays in the UI font) |
 | `--r-panel` `--r-card` `--r-card-sm` `--r-ctl` `--r-cell` `--r-pill` `--r-bar` | Corner radii of panel, card, small card, buttons/selects, heatmap cells, pill and progress bars |
 | `--c-input` `--c-output` `--c-reasoning` `--c-cread` `--c-cwrite` | Token colours (input / output / reasoning / cache read / cache write) |
 
@@ -159,7 +162,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 ## Data, privacy and diagnostic log
 
 - **Read-only local engine**: the HUD only sends `GET` requests and changes no session, prompt, model or configuration.
-- **No external services**: the scripts under `hud\` (including `fcuh-themes.js`, which only holds style data) contain no `fetch`, `XMLHttpRequest`, WebSocket or remote address; data comes only from `window.localFreecode.usageHud` and `window.localFreecode.usageHudAccount`.
+- **No external services**: the scripts under `hud\` (including `fcuh-themes.js`, which only holds style and embedded-font data) contain no `fetch`, `XMLHttpRequest`, WebSocket or remote address; data comes only from `window.localFreecode.usageHud` and `window.localFreecode.usageHudAccount`.
 - **Diagnostic log**: to locate problems when API fields differ from expectations, the injected main-process code appends a few diagnostic lines to `%TEMP%\freecode-usage-hud.log` (i.e. `os.tmpdir()`, at most 40 lines). The log contains request paths (session ids are logged only as the kind `[ses|local|msg|other]`), HTTP status, elapsed time, error messages, and the response field structure on the first success of each request kind (field names and types, no field values); it also records summaries of `tokens`/`models[0]`/`range` from the stats endpoint, the top-level keys and `info`/`data` sub-keys of the first message page, a numeric summary of `tokens` on the first assistant message of the first page (only input/output/reasoning/cache.read/cache.write values), and the shape returned by the account bridge. On failure it may include up to 240 characters of the engine's error response. Session titles, bodies and message content are never logged. The file can be deleted at any time without affecting anything.
 
 ## Definitions
@@ -197,9 +200,9 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 | `restore-hud.ps1` | Calls `patch-usage-hud.cjs --restore`: removes the managed block and the `dist\hud\` script files |
 | `patch-usage-hud.cjs` | Finds the injection anchors, renders the managed block and injects / restores `main.cjs`, `preload.cjs` and `local.html`; supports `--restore` and idempotent re-patching; handles both minified and older readable `main.cjs` |
 | `client-store.cjs` | Client read/write layer: detects the `resources\app.asar` / `resources\app` layouts, rebuilds the archive, resyncs the integrity value in `freecode.exe` and maintains the pristine backup |
-| `hud\fcuh-themes.js` | HUD style registry (FreeCode original / Classic blue / Terminal): CSS variables, fonts, radii, logo type and palette, pure data; loaded first |
+| `hud\fcuh-themes.js` | HUD style registry (FreeCode original / Classic blue / Terminal / Claude style): CSS variables, font stacks, radii, logo type and palette; the three Anthropic fonts used by the Claude style are embedded at the bottom (`FCUH_FONTS`); pure data, loaded first |
 | `hud\fcuh-core.js` | Data normalisation, session message aggregation, model name mapping, allowance normalisation, output speed (round extraction, incremental scan, per-day and per-model aggregation), formatting, UTC+08:00 date maths and Chinese/English messages |
-| `hud\fcuh-ui.js` | HUD interface (Shadow DOM isolating host styles), style application and picker, IPC calls, loading and rendering of the speed store and the since-last-reset statistics |
+| `hud\fcuh-ui.js` | HUD interface (Shadow DOM isolating host styles), style application and picker, embedded-font registration (`FontFace`), IPC calls, loading and rendering of the speed store and the since-last-reset statistics |
 
 Before the first change `client-store.cjs` backs up the pristine client files to `resources\fc-patch-backup\` (for the new layout an `app.asar` plus a `meta.json` with the version, build and original integrity value; for the old layout the `app\` folder). The backup is only reused or restored when both the version and the build match the installed client. HUD restoration goes by the `freecode-usage-hud:start/end` markers, so it does not depend on whether the backup files are stale.
 
@@ -207,3 +210,4 @@ Before the first change `client-store.cjs` backs up the pristine client files to
 
 - The layout, metrics and allowance presentation follow [opencode-usage-hud](https://github.com/ZetaOvO/opencode-usage-hud) by the same author; this repository reimplements them for FreeCode's data channels and page structure and contains no Rune components.
 - This project is not affiliated with FreeCode and is released under the MIT License; see [LICENSE](LICENSE).
+- The Claude style's colours and typographic roles follow Anthropic's published brand palette (Clay / Slate / Ivory / Oat) and the light/dark tokens in Claude's official design guidelines (`https://claude.com/docs/connectors/building/mcp-apps/design-guidelines`); the three Anthropic Web font files were provided by the user and are embedded in `hud\fcuh-themes.js`. Anthropic and Claude are trademarks of their respective owner; this project is not affiliated with Anthropic.

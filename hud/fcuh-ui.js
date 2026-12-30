@@ -118,6 +118,27 @@
         return out.length ? ' style="' + esc(out.join(";")) + '"' : "";
     }
 
+    // Register fonts shipped with a style (window.FCUH_FONTS, embedded at the bottom of fcuh-themes.js) through
+    // the FontFace API. The client CSP only allows same-origin fonts, so data: URLs would be blocked; a binary
+    // FontFace source performs no fetch at all and works offline. Once loaded the HUD re-renders with the real face.
+    function registerThemeFonts() {
+        var defs = window.FCUH_FONTS;
+        if (!Array.isArray(defs) || !defs.length || typeof FontFace === "undefined" || !document.fonts) return;
+        var pending = [];
+        defs.forEach(function (f) {
+            if (!f || typeof f.family !== "string" || typeof f.data !== "string") return;
+            try {
+                var bin = window.atob(f.data);
+                var bytes = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                var face = new FontFace(f.family, bytes.buffer, { style: f.style || "normal", weight: String(f.weight || "400"), display: "swap" });
+                document.fonts.add(face);
+                pending.push(face.load().catch(function () {}));
+            } catch (e) {}
+        });
+        if (pending.length) Promise.all(pending).then(function () { if (host) render(); });
+    }
+
     // The FreeCode mark: a chromatic gradient plate (top-right) behind a dark plate with a white shell prompt.
     // Plate stops come from the style's swatch so a custom style recolors the mark with it.
     function platesSvg(def) {
@@ -1411,7 +1432,7 @@
     var CSS = [
         ":host{all:initial}",
         // Stylesheet defaults = the "classic" look. A style from window.FCUH_THEMES overrides these variables inline on .fcuh.
-        ".fcuh{--bg:#ffffff;--bg-soft:#f5f6f8;--bg-hover:#eef0f3;--fg:#111827;--fg-2:#374151;--muted:#6b7280;--faint:#9ca3af;--line:rgba(17,24,39,.10);--track:rgba(17,24,39,.08);--accent:#2563eb;--ok:#16a34a;--warn:#d97706;--low:#dc2626;--c-input:#3b82f6;--c-output:#22c55e;--c-reasoning:#a855f7;--c-cread:#f59e0b;--c-cwrite:#f43f5e;--shadow:0 14px 40px rgba(15,23,42,.22),0 2px 6px rgba(15,23,42,.10);--logo-bg:var(--accent);--logo-fg:#ffffff;--font-ui:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans SC',sans-serif;--font-num:inherit;--r-panel:16px;--r-card:12px;--r-card-sm:10px;--r-ctl:8px;--r-cell:4px;--r-pill:999px;--r-bar:2px;--stripe-h:3px;--tab-tt:none;--tab-ls:normal;--tab-inset:0px;font-family:var(--font-ui);color:var(--fg);font-size:13px;line-height:1.45;font-weight:400;letter-spacing:normal;text-align:left}",
+        ".fcuh{--bg:#ffffff;--bg-soft:#f5f6f8;--bg-hover:#eef0f3;--fg:#111827;--fg-2:#374151;--muted:#6b7280;--faint:#9ca3af;--line:rgba(17,24,39,.10);--track:rgba(17,24,39,.08);--accent:#2563eb;--ok:#16a34a;--warn:#d97706;--low:#dc2626;--c-input:#3b82f6;--c-output:#22c55e;--c-reasoning:#a855f7;--c-cread:#f59e0b;--c-cwrite:#f43f5e;--shadow:0 14px 40px rgba(15,23,42,.22),0 2px 6px rgba(15,23,42,.10);--logo-bg:var(--accent);--logo-fg:#ffffff;--font-ui:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans SC',sans-serif;--font-display:var(--font-ui);--font-num:inherit;--display-weight:700;--sec-size:11px;--sec-tt:uppercase;--sec-ls:.04em;--r-panel:16px;--r-card:12px;--r-card-sm:10px;--r-ctl:8px;--r-cell:4px;--r-pill:999px;--r-bar:2px;--stripe-h:3px;--tab-tt:none;--tab-ls:normal;--tab-inset:0px;font-family:var(--font-ui);color:var(--fg);font-size:13px;line-height:1.45;font-weight:400;letter-spacing:normal;text-align:left}",
         ".fcuh[data-theme=dark]{--bg:#17191f;--bg-soft:#20232b;--bg-hover:#2a2e38;--fg:#f3f4f6;--fg-2:#d1d5db;--muted:#9ca3af;--faint:#6b7280;--line:rgba(255,255,255,.10);--track:rgba(255,255,255,.09);--accent:#60a5fa;--ok:#4ade80;--warn:#fbbf24;--low:#f87171;--c-input:#60a5fa;--c-output:#4ade80;--c-reasoning:#c084fc;--c-cread:#fbbf24;--c-cwrite:#fb7185;--shadow:0 16px 44px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35)}",
         ".fcuh *{box-sizing:border-box}",
         ".pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px 8px 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--fg);box-shadow:var(--shadow);cursor:pointer;font:inherit;font-size:13px;white-space:nowrap;transition:background .15s,transform .15s}",
@@ -1430,7 +1451,7 @@
         ".logo{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;background:var(--logo-bg);color:var(--logo-fg);font-size:13px;line-height:1;flex:none}",
         ".logo.has-svg{width:26px;height:26px;border-radius:0;background:none}",
         ".logo svg{display:block;width:26px;height:26px}",
-        ".brand-name{font-weight:700;font-size:14px;letter-spacing:.01em;white-space:nowrap}",
+        ".brand-name{font-family:var(--font-display,var(--font-ui));font-weight:var(--display-weight,700);font-size:14px;letter-spacing:.01em;white-space:nowrap}",
         ".spinner{width:12px;height:12px;border-radius:50%;border:2px solid var(--track);border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}",
         ".acts{display:flex;gap:2px;flex:none}",
         ".ibtn{appearance:none;border:0;background:transparent;color:var(--muted);width:28px;height:28px;border-radius:var(--r-ctl);font-size:15px;line-height:1;cursor:pointer;display:grid;place-items:center;font-family:inherit;padding:0}",
@@ -1440,7 +1461,7 @@
         ".styles{margin:0 12px 10px;padding:9px 10px 10px;border-radius:var(--r-card-sm);background:var(--bg-soft);display:flex;flex-direction:column;gap:8px;flex:none}",
         ".styles-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}",
         ".styles-head span:last-child{font-weight:500;letter-spacing:0;text-transform:none;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-        ".styles-opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px}",
+        ".styles-opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
         ".style-opt{appearance:none;display:flex;align-items:center;gap:8px;min-width:0;padding:6px 9px 6px 7px;border-radius:var(--r-ctl);border:1px solid var(--line);background:var(--bg);color:var(--fg-2);font:inherit;font-size:12px;font-weight:600;letter-spacing:normal;text-transform:none;cursor:pointer;text-align:left;transition:border-color .12s,background .12s}",
         ".style-opt:hover{background:var(--bg-hover);color:var(--fg)}",
         ".style-opt.on,.style-opt.on:hover{border-color:var(--fg);color:var(--fg);box-shadow:inset 0 0 0 1px var(--fg);background:var(--bg)}",
@@ -1460,7 +1481,7 @@
         ".hero{background:var(--bg-soft);border-radius:var(--r-card);padding:12px 14px 12px;display:flex;flex-direction:column;gap:9px}",
         ".hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}",
         ".hero-titles{min-width:0;flex:1 1 auto}",
-        ".hero-title{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+        ".hero-title{font-family:var(--font-display,var(--font-ui));font-weight:var(--display-weight,700);font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".hero-meta{font-size:11px;color:var(--muted);line-height:1.45;margin-top:1px;overflow-wrap:anywhere}",
         ".badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600;white-space:nowrap;flex:none;background:var(--track);color:var(--fg-2)}",
         ".badge.tone-ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}",
@@ -1487,8 +1508,8 @@
         ".card .v{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}",
         ".block{display:flex;flex-direction:column;gap:7px}",
-        ".sec-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.04em;text-transform:uppercase}",
-        ".sec-title span:last-child{font-weight:600;letter-spacing:0;text-transform:none;color:var(--fg-2);font-variant-numeric:tabular-nums}",
+        ".sec-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-family:var(--font-display,var(--font-ui));font-size:var(--sec-size,11px);font-weight:var(--display-weight,700);color:var(--muted);letter-spacing:var(--sec-ls,.04em);text-transform:var(--sec-tt,uppercase)}",
+        ".sec-title span:last-child{font-family:var(--font-ui);font-weight:600;letter-spacing:0;text-transform:none;color:var(--fg-2);font-variant-numeric:tabular-nums}",
         ".rows{display:flex;flex-direction:column;gap:8px}",
         ".row{display:flex;align-items:center;gap:10px}",
         ".row-main{flex:1 1 auto;min-width:0}",
@@ -1570,6 +1591,7 @@
         document.documentElement.appendChild(host);
         shadow = host.attachShadow({ mode: "open" });
         loadSettings();
+        registerThemeFonts();
         applySpeedStore(loadSpeedStore());
         shadow.addEventListener("click", onShadowClick);
         shadow.addEventListener("change", onShadowChange);

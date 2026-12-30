@@ -22,7 +22,7 @@
 
 下面默认显示白底浅色主题；GitHub 处于深色模式时会自动换成对应的深色主题截图。英文界面见 [README.en.md](README.en.md)。
 
-**关于截图。** 截图由本仓库真实的 `hud\fcuh-ui.js` 在静态测试页中渲染后裁剪得到（透明背景，2 倍像素密度），测试页使用虚构的演示会话与统计数据；其中的会话标题、模型用量和所有数字均为虚构演示数据，不是本机真实会话的截屏。截图对应的客户端文件结构为 `0.1.0-rc.2043`；截图摄于加入输出速度、「本次重置」与本月页「各对话额度消耗」之前，卡片与图表细节以实际运行为准。
+**关于截图。** 截图由本仓库真实的 `hud\fcuh-ui.js` 在静态测试页中渲染后裁剪得到（透明背景，2 倍像素密度），测试页使用虚构的演示会话与统计数据；其中的会话标题、模型用量和所有数字均为虚构演示数据，不是本机真实会话的截屏。截图对应的客户端文件结构为 `0.1.0-rc.2043`；截图摄于加入输出速度、「本次重置」、本月页「各对话额度消耗」与 Claude 风格之前，卡片与图表细节以实际运行为准。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/zh/dark/styles.png">
@@ -82,17 +82,19 @@
 
 ## HUD 风格
 
-悬浮窗外观与界面逻辑分离：所有风格都定义在 `hud\fcuh-themes.js` 的 `window.FCUH_THEMES` 里，只是 CSS 变量与 Logo 的数据，`fcuh-ui.js` 负责把变量内联到悬浮窗根节点。内置三种：
+悬浮窗外观与界面逻辑分离：所有风格都定义在 `hud\fcuh-themes.js` 的 `window.FCUH_THEMES` 里，只是 CSS 变量、字体与 Logo 的数据，`fcuh-ui.js` 负责把变量内联到悬浮窗根节点。内置四种：
 
 | 风格 | id | 说明 |
 | --- | --- | --- |
 | FreeCode 原色（默认） | `freecode` | 取自 FreeCode 客户端界面令牌：纸白/墨色中性底、`Public Sans` 界面字体 + `Paper Mono` 数字字体、双色板 `$` Logo、面板顶部与当前页签的五段渐变条、Token 五色改用 Logo 色板；明暗跟随窗口 |
 | 经典蓝 | `classic` | HUD 早期的蓝/灰外观：蓝色强调、`▦` 图标、系统字体、Token 为蓝绿紫橙红；明暗跟随窗口 |
 | 终端 | `terminal` | 取自 freecode.sh 官网：`#0f1315` 深色底 + `#00afdd` 青色强调、全 `Paper Mono`、大写页签、七段弧光渐变、较小的圆角；始终为深色 |
+| Claude 风格 | `claude` | 对照 Anthropic 官方色板与 Claude 官方设计指南的排版分工：象牙白 `#FAF9F5` 纸面 + 羊皮纸 `#F0EEE6` 卡片 + 燕麦 `#E8E6DC` 悬停 + 板岩墨色 `#141413` 正文，强调色为陶土 `#D97757`（悬停 `#C6613F`），暖灰细边 `#DEDCD1`，顶部一条 2px 陶土到燕麦的细条，`✳` 字符 Logo；标题用 `Anthropic Serif`、界面文字用 `Anthropic Sans`、数字用 `Anthropic Mono`（三款字体已内嵌）；深色沿用同一套暖色阶：`#262624` 面板 + `#30302E` 卡片 + `#FAF9F5` 文字；明暗跟随窗口 |
 
 - **切换**：点击标题栏的 `◐` 在页签上方展开风格面板，点选即生效并写入 `localStorage`（键 `freecode-usage-hud:v1` 的 `style` 字段），下次打开保持。焦点在悬浮窗内时按 `Esc` 先关闭风格面板，再按一次收起为胶囊。
 - **修改 / 新增风格**：编辑 `hud\fcuh-themes.js`（每个风格是 `{ id, name: { zh, en }, mode, logo, glyph, swatch, vars }` 对象，文件顶部有字段注释），然后重新运行 `apply-hud.ps1` 并完全重启客户端。`fcuh-themes.js` 缺失或 `window.FCUH_THEMES` 为空时，界面回退到样式表默认值（即经典蓝外观）并隐藏 `◐` 按钮；`localStorage` 里保存了不存在的风格 id 时同样回退到列表中的第一个风格。
 - `mode`：`auto` 跟随本地窗口明暗，`light` / `dark` 固定。`logo`：`plates` 用 `swatch` 生成双色板 Logo，`glyph` 显示 `glyph` 里的单个字符。`swatch` 至少 2 个颜色，用作风格面板的渐变色块（`plates` 时也是 Logo 渐变色）。
+- **内嵌字体**：`window.FCUH_FONTS`（同一文件底部）存放随风格分发的字体数据（base64）。`fcuh-ui.js` 启动时把它解码为二进制交给 `FontFace` API 注册，不发起网络请求，也不依赖会被页面 CSP（`font-src` 回退到 `default-src 'self'`）拦截的 `data:` 字体地址。Claude 风格使用三款 Anthropic Web 字体（Sans / Serif / Mono，均为 Regular 400）；注册失败或遇到缺少的中文字形时，按字体栈回退到 Georgia、系统衬线与中文字体。
 - `vars` 分 `base`（两种明暗都生效）、`light`、`dark`（覆盖 `base`），键必须是 `--` 开头的 CSS 自定义属性，值不能含 `; < > "`。支持的全部变量：
 
 | 变量 | 作用 |
@@ -102,7 +104,8 @@
 | `--grad` `--stripe-h` `--tab-ink` `--tab-inset` `--spark` | 面板顶部渐变条、其高度、当前页签下划线（不设则为 `--accent` 实线）与其左右内缩、胶囊圆点 |
 | `--heat` | 热力图已用格子的底色（不设则同 `--accent`），透明度分档由界面计算 |
 | `--logo-bg` `--logo-fg` | 字符 Logo 的底色与字色（`plates` 的渐变取自 `swatch`） |
-| `--font-ui` `--font-num` | 界面字体、大数字字体（默认继承） |
+| `--font-ui` `--font-display` `--font-num` | 界面字体、标题字体（品牌名、Hero 标题、章节标题；不设则同 `--font-ui`）、大数字字体（默认继承） |
+| `--display-weight` `--sec-size` `--sec-tt` `--sec-ls` | 标题字重（默认 `700`）；章节标题的字号、大小写、字距（默认 `11px` / `uppercase` / `.04em`；右侧计数仍用界面字体） |
 | `--r-panel` `--r-card` `--r-card-sm` `--r-ctl` `--r-cell` `--r-pill` `--r-bar` | 面板、卡片、小卡片、按钮/选择框、热力图格子、胶囊、进度条的圆角 |
 | `--c-input` `--c-output` `--c-reasoning` `--c-cread` `--c-cwrite` | Token 构成色（输入 / 输出 / 推理 / 缓存读 / 缓存写） |
 
@@ -159,7 +162,7 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 ## 数据、隐私与诊断日志
 
 - **只读本机引擎**：HUD 只发送 `GET` 请求，不修改会话、提示词、模型或任何配置。
-- **不访问外部服务**：`hud\` 下的脚本（含只存样式数据的 `fcuh-themes.js`）都不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
+- **不访问外部服务**：`hud\` 下的脚本（含只存样式与内嵌字体数据的 `fcuh-themes.js`）都不包含 `fetch`、`XMLHttpRequest`、WebSocket 或任何远程地址；数据只从 `window.localFreecode.usageHud` 与 `window.localFreecode.usageHudAccount` 取得。
 - **诊断日志**：为了在接口字段与预期不一致时定位问题，注入的主进程代码会把少量诊断信息追加到 `%TEMP%\freecode-usage-hud.log`（即 `os.tmpdir()`，最多保留 40 行）。日志包含请求路径（会话 id 只记录 `[ses|local|msg|other]` 类型）、HTTP 状态、耗时、错误信息，以及每类请求首次成功时的响应字段结构（字段名与类型，不含字段值）；还会记录统计接口的 `tokens`/`models[0]`/`range` 摘要、消息首页的顶层键与 `info`/`data` 子键名、消息首页中第一条 assistant 消息 `tokens` 的数值摘要（仅 input/output/reasoning/cache.read/cache.write 数值）、账号桥接返回的形状。失败时可能附带最多 240 字符的引擎错误响应片段。不记录会话标题、正文或消息内容。可随时删除该文件，不影响使用。
 
 ## 数据口径
@@ -197,9 +200,9 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 | `restore-hud.ps1` | 调用 `patch-usage-hud.cjs --restore`：移除受管代码块与 `dist\hud\` 脚本文件 |
 | `patch-usage-hud.cjs` | 定位注入锚点、渲染受管代码块并注入 / 还原 `main.cjs`、`preload.cjs`、`local.html`；支持 `--restore` 与幂等重打；兼容压缩版与旧版可读版 `main.cjs` |
 | `client-store.cjs` | 客户端读写层：识别 `resources\app.asar` / `resources\app` 两种布局，重建归档、同步 `freecode.exe` 完整性校验值、维护原始备份 |
-| `hud\fcuh-themes.js` | HUD 风格注册表（FreeCode 原色 / 经典蓝 / 终端）：CSS 变量、字体、圆角、Logo 类型与色板，纯数据；最先加载 |
+| `hud\fcuh-themes.js` | HUD 风格注册表（FreeCode 原色 / 经典蓝 / 终端 / Claude 风格）：CSS 变量、字体栈、圆角、Logo 类型与色板；底部内嵌 Claude 风格使用的三款 Anthropic 字体（`FCUH_FONTS`）；纯数据，最先加载 |
 | `hud\fcuh-core.js` | 数据归一化、会话消息聚合、模型名映射、额度归一化、输出速度（轮次提取、增量扫描、按日与按模型汇总）、格式化、UTC+08:00 日期计算与中英文文案 |
-| `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）、风格应用与选择器、IPC 调用、速度记录与「本次重置」统计的加载和渲染 |
+| `hud\fcuh-ui.js` | 悬浮窗界面（Shadow DOM 隔离宿主样式）、风格应用与选择器、内嵌字体注册（`FontFace`）、IPC 调用、速度记录与「本次重置」统计的加载和渲染 |
 
 `client-store.cjs` 在首次修改前会把原始客户端文件备份到 `resources\fc-patch-backup\`（新版为 `app.asar` + `meta.json`，记录版本号、build 与原始校验值；旧版为 `app\` 目录），备份只在版本号与 build 都与当前客户端一致时才会复用或用于还原。HUD 的还原以 `freecode-usage-hud:start/end` 标记为准，因此不依赖备份文件是否过期。
 
@@ -207,3 +210,4 @@ powershell -ExecutionPolicy Bypass -File .\restore-hud.ps1 -InstallDir "D:\Apps\
 
 - 界面布局、统计指标与额度展示方式参考了同一作者的 [opencode-usage-hud](https://github.com/ZetaOvO/opencode-usage-hud)；本仓库针对 FreeCode 的数据通道和页面结构重新实现，不含 Rune 组件。
 - 本项目与 FreeCode 官方无关，按 MIT License 发布，详见 [LICENSE](LICENSE)。
+- Claude 风格的配色与字体分工参考 Anthropic 公布的品牌色板（Clay / Slate / Ivory / Oat）及 Claude 官方设计指南的明暗 token（`https://claude.com/docs/connectors/building/mcp-apps/design-guidelines`）；所用的三款 Anthropic Web 字体文件由用户提供并内嵌于 `hud\fcuh-themes.js`。Anthropic、Claude 是其各自权利人的商标，本项目与 Anthropic 无关联。
